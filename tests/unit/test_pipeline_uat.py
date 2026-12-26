@@ -199,6 +199,7 @@ def _disk_pid(repo):
 def test_handle_halt_kills_server_before_commit(repo, monkeypatch):
     order = []
     monkeypatch.setattr(uat, "kill_tree", lambda pid, proc=None: order.append("kill"))
+    monkeypatch.setattr(uat, "process_gone", lambda pid: True)
     monkeypatch.setattr(gitops, "checkpoint", lambda r, m: order.append("commit"))
     st = _halt_state(repo, 1234)
     assert handle_halt(repo, st, Halt("FAILED_UAT", "x")) == 1
@@ -209,6 +210,7 @@ def test_handle_halt_kills_server_before_commit(repo, monkeypatch):
 def test_handle_halt_refusal_with_pid_no_commit(repo, monkeypatch):
     order = []
     monkeypatch.setattr(uat, "kill_tree", lambda pid, proc=None: order.append("kill"))
+    monkeypatch.setattr(uat, "process_gone", lambda pid: True)
     monkeypatch.setattr(gitops, "checkpoint", lambda r, m: order.append("commit"))
     st = _halt_state(repo, 1234)
     assert handle_halt(repo, st, Halt("PORT_IN_USE", "port 1 is already in use")) == 1
@@ -293,6 +295,7 @@ def test_unexpected_exception_kills_server(repo, monkeypatch):
 
     monkeypatch.setattr(pipeline, "uat_phase", boom)
     monkeypatch.setattr(uat, "kill_tree", lambda pid, proc=None: kills.append(pid))
+    monkeypatch.setattr(uat, "process_gone", lambda pid: True)
     monkeypatch.setattr(gitops, "checkpoint", lambda r, m: None)
     args = parse_args(["run", "--no-baseline", "--prompt", "x"])
     assert pipeline.run(args, repo) == 1

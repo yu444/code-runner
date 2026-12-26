@@ -13,8 +13,10 @@ from pathlib import Path
 
 from code_runner import runners
 from code_runner.config import Config
-from code_runner.halt import Halt
+from code_runner.halt import Halt, shielded
 from code_runner.state import RunState
+
+STILL_RUNNING = "note: the server (pid {pid}) is still running; run code-runner abort"
 
 
 def port_in_use(port: int) -> bool:
@@ -42,7 +44,7 @@ def process_cmdline(pid: int) -> str | None:
         cmd = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
                f"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine"]
     else:
-        cmd = ["ps", "-o", "args=", "-p", str(pid)]
+        cmd = ["ps", "-ww", "-o", "args=", "-p", str(pid)]
     try:
         res = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
@@ -70,7 +72,8 @@ def cmd_matches(cmdline: str, server_start_cmd: str | None) -> bool:
 
 def kill_tree(pid: int, proc: subprocess.Popen | None = None) -> None:
     if os.name == "nt":
-        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, check=False)
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, check=False,
+                       **shielded())
     else:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(pid, signal.SIGTERM)  # type: ignore[attr-defined]
@@ -92,6 +95,48 @@ def kill_tree(pid: int, proc: subprocess.Popen | None = None) -> None:
     if proc is not None:
         with contextlib.suppress(subprocess.TimeoutExpired):
             proc.wait(timeout=5)
+
+
+def process_gone(pid: int) -> bool:
+    """True when the process (POSIX: its whole group) has ended; waits up to 5 s. False when that cannot be told."""
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+        k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        handle = k32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        if not handle:
+            return ctypes.get_last_error() == 87  # ERROR_INVALID_PARAMETER: no process has this pid
+        try:
+            return k32.WaitForSingleObject(handle, 5000) == 0
+        finally:
+            k32.CloseHandle(handle)
+    deadline = time.monotonic() + 5
+    while True:
+        with contextlib.suppress(ChildProcessError):
+            os.waitpid(pid, os.WNOHANG)  # type: ignore[attr-defined]  # a dead child stays in its group until reaped
+        try:
+            os.killpg(pid, 0)  # type: ignore[attr-defined]
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            pass
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.1)
+
+
+def end_server(state: RunState, pid: int, proc: subprocess.Popen | None = None) -> bool:
+    """End the server tree. `server_pid` is cleared only after a check that the server is gone (P-124)."""
+    kill_tree(pid, proc)
+    if not process_gone(pid):
+        return False
+    state.meta["server_pid"] = None
+    state.save()
+    return True
 
 
 def uat_failure(output: str) -> str:
@@ -144,10 +189,8 @@ class Server:
         pid = self.proc.pid if self.proc is not None else self.state.meta.get("server_pid")
         if not pid:
             return
-        kill_tree(pid, self.proc)
-        self.proc = None
-        self.state.meta["server_pid"] = None
-        self.state.save()
+        if end_server(self.state, pid, self.proc):
+            self.proc = None
 
 
 def recover_orphan(state: RunState, cfg: Config) -> None:
@@ -156,7 +199,10 @@ def recover_orphan(state: RunState, cfg: Config) -> None:
         return
     line = process_cmdline(pid)
     if line and cmd_matches(line, cfg.server_start_cmd):
-        kill_tree(pid)
-        print(f"uat: ended orphan server tree (pid {pid})")
+        if end_server(state, pid):
+            print(f"uat: ended orphan server tree (pid {pid})")
+        else:
+            print(f"uat: could not end the server (pid {pid}); end it by hand")
+        return
     state.meta["server_pid"] = None
     state.save()

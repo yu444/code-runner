@@ -73,6 +73,17 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _preflight(args: argparse.Namespace, repo: Path) -> None:
+    """preflight.check; an interrupt that a loading library turned into another error, or hid, still counts (P-125)."""
+    try:
+        preflight.check(args, repo)
+    except Exception:
+        if not halt.interrupted:
+            raise
+    if halt.interrupted:
+        raise KeyboardInterrupt
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the CLI and return the exit code."""
     argv = sys.argv[1:] if argv is None else argv
@@ -83,10 +94,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {e}{hint}", file=sys.stderr)
         return 2
     if args.command == "run":
-        chat.install_break_handler()
+        halt.install_interrupt_handler()
         repo = Path.cwd()
         try:
-            preflight.check(args, repo)
+            _preflight(args, repo)
             return pipeline.run(args, repo)
         except PreconditionError as e:
             print(f"error: {e}", file=sys.stderr)

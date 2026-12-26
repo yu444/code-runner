@@ -11,6 +11,8 @@ import threading
 import time
 from pathlib import Path
 
+import pytest
+
 from tests.support.fake_llm import FakeLLM
 from tests.support.repo_factory import make_repo
 
@@ -210,6 +212,12 @@ def _free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
+
+
+def _port_free(port: int) -> bool:
+    with socket.socket() as s:
+        s.settimeout(1)
+        return s.connect_ex(("127.0.0.1", port)) != 0
 
 
 def _server_script(tmp_path: Path) -> Path:
@@ -672,6 +680,109 @@ def test_tc67b_abort_and_rerun_end_orphaned_server_tree(tmp_path):
             assert _git(repo2, "branch", "--show-current").strip() == branch
         finally:
             _cleanup_pids(pytest2, parent2)
+
+
+def _tc174_held_ctrl_c(work: Path, presses: int, gap: float) -> None:
+    script = _server_script(work)
+    parent_port = _free_port()
+    child_port = _free_port()
+    while child_port == parent_port:
+        child_port = _free_port()
+    parent_pid_file = work / "parent.pid"
+    child_pid_file = work / "child.pid"
+    started = work / "started.txt"
+    cmd = _server_cmd(
+        script, parent_port, parent_pid_file, mode="parent",
+        child_port=child_port, child_pid_file=child_pid_file,
+    )
+    config = _config_toml(parent_port, cmd, health_timeout_s=20)
+    with FakeLLM([VALID, CODE_OK, GEN_ADD]) as fake:
+        repo = _setup_repo(work, "repo", fake.url, config, {
+            "tests/uat/conftest.py": CONFTEST,
+            "tests/uat/test_sleep.py": SLEEP_PAGE,
+        })
+        base = _git(repo, "rev-parse", "HEAD").strip()
+        env = _env(work, {
+            "UAT_STARTED": str(started),
+            "UAT_BASE_URL": f"http://127.0.0.1:{parent_port}",
+        })
+        log_path = work / "run.log"
+        log = open(log_path, "w", encoding="utf-8")  # noqa: SIM115 - closed in finally
+        if os.name == "nt":
+            extra: dict = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+        else:
+            extra = {"start_new_session": True}
+        proc = None
+        pytest_pid: int | None = None
+        try:
+            proc = subprocess.Popen(
+                [_console_script(), "run", "--prompt", "fix add", "--no-baseline"],
+                cwd=repo, env=env, stdin=subprocess.DEVNULL, stdout=log,
+                stderr=subprocess.STDOUT, **extra,
+            )
+            _poll_meta_pid(repo, proc, log_path, 120.0)
+            _poll_file(started, proc, log_path)
+            try:
+                pytest_pid = int(started.read_text("utf-8").strip())
+            except (OSError, ValueError):
+                pytest_pid = None
+            parent_pid = _first_pid(parent_pid_file)
+            child_pid = _first_pid(child_pid_file)
+            assert _alive(parent_pid), "server parent is not alive before the signals"
+            assert _alive(child_pid), "server child is not alive before the signals"
+            for _ in range(presses):
+                if proc.poll() is not None:
+                    break
+                try:
+                    if os.name == "nt":
+                        proc.send_signal(signal.CTRL_BREAK_EVENT)
+                    else:
+                        os.killpg(proc.pid, signal.SIGINT)
+                except OSError:
+                    break
+                time.sleep(gap)
+            code = proc.wait(timeout=60)
+            log.close()
+            text = log_path.read_text("utf-8", errors="replace")
+            assert code == 1, f"exit {code}:\n{text[-3000:]}"
+            assert "HALT INTERRUPTED: stopped by Ctrl-C" in text, text[-3000:]
+            assert "Traceback" not in text, text[-3000:]
+            assert _wait_dead([parent_pid, child_pid], timeout=10), (
+                f"server tree still alive: parent={_alive(parent_pid)} child={_alive(child_pid)}"
+            )
+            assert _port_free(parent_port), f"parent port {parent_port} still answers"
+            assert _port_free(child_port), f"child port {child_port} still answers"
+            meta = json.loads((repo / ".agent_run" / "run_meta.json").read_text("utf-8"))
+            assert meta["server_pid"] is None, meta
+            # HEAD back at base is a case 79 / UC-07 postcondition check, not part of this case.
+            result = _run(repo, ["abort"], env)
+            assert result.returncode == 0, (
+                f"{result.returncode} {result.stdout!r} {result.stderr!r}"
+            )
+            assert _git(repo, "branch", "--show-current").strip() == "main"
+            assert _git(repo, "status", "--porcelain").strip() == ""
+            assert _git(repo, "rev-parse", "HEAD").strip() == base
+        finally:
+            if not log.closed:
+                log.close()
+            if proc is not None and proc.poll() is None:
+                try:
+                    _hard_kill_runner(proc)
+                except (AssertionError, OSError, subprocess.TimeoutExpired):
+                    proc.kill()
+                    proc.wait(timeout=15)
+            _cleanup_pids(pytest_pid, _safe_first_pid(parent_pid_file),
+                          _safe_first_pid(child_pid_file))
+
+
+@pytest.mark.parametrize(
+    ("presses", "gap"),
+    [(25, 0.040), (3, 0.150)],
+    ids=["25_signals_40ms", "3_signals_150ms"],
+)
+def test_tc174_held_ctrl_c_ends_server_tree_and_abort_restores_main(tmp_path, presses, gap):
+    """TC-174 held Ctrl-C in the UAT phase ends the server tree, ports are free and abort restores main."""
+    _tc174_held_ctrl_c(tmp_path, presses, gap)
 
 
 def test_tc78_halt_during_uat_ends_server_before_wip_commit(tmp_path):

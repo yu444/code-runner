@@ -514,7 +514,25 @@ def test_tc164_unknown_model_refused(tmp_path):
         fake.stop()
 
 
+# Loaded by the child as sitecustomize: one line on stderr the moment a signal has arrived (P-128).
+_SIGNAL_REPORTER = """
+import os, signal, socket, threading
+_reader, _writer = socket.socketpair()
+_writer.setblocking(False)
+signal.set_wakeup_fd(_writer.fileno())
+def _report():
+    while _reader.recv(1):
+        os.write(2, b"<signal received>")
+threading.Thread(target=_report, daemon=True).start()
+"""
+_SIGNAL_MARK = "<signal received>"
+
+
 def _double_ctrl_c(repo: Path, env: dict[str, str]) -> tuple[str, int]:
+    hook = repo.parent / "signal_hook"
+    hook.mkdir(exist_ok=True)
+    (hook / "sitecustomize.py").write_text(_SIGNAL_REPORTER, encoding="utf-8")
+    env = {**env, "PYTHONPATH": os.pathsep.join(filter(None, [str(hook), env.get("PYTHONPATH")]))}
     flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
     proc = subprocess.Popen(
         [_console_script(), "chat"], cwd=repo, env=env, stdin=subprocess.PIPE,
@@ -546,9 +564,15 @@ def _double_ctrl_c(repo: Path, env: dict[str, str]) -> tuple[str, int]:
         return text in output()
 
     def send_interrupt() -> None:
+        seen = output().count(_SIGNAL_MARK)
         proc.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
         if os.name == "nt":
-            time.sleep(0.2)
+            # A signal does not wake a blocked pipe read, so the newline that wakes it must come after
+            # the signal has arrived; a newline read first leaves the handler waiting for ever.
+            deadline = time.time() + 30
+            while output().count(_SIGNAL_MARK) == seen and time.time() < deadline:
+                time.sleep(0.01)
+            assert output().count(_SIGNAL_MARK) > seen, f"the signal did not arrive: {output()!r}"
             proc.stdin.write(b"\n")
             proc.stdin.flush()
 
@@ -570,7 +594,7 @@ def _double_ctrl_c(repo: Path, env: dict[str, str]) -> tuple[str, int]:
             proc.wait()
             raise AssertionError(f"process did not exit after two interrupts: {output()!r}")
         thread.join(timeout=5)
-        return output(), proc.returncode
+        return output().replace(_SIGNAL_MARK, ""), proc.returncode
     finally:
         if proc.poll() is None:
             proc.kill()

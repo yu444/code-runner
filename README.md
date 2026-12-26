@@ -164,13 +164,6 @@ Without `--skip-uat` the repo needs `.agent/config.toml` (see below).
 code-runner runs tests on model-written code with your privileges. It is not a sandbox: use a container or VM
 for untrusted repositories.
 
-## Known issues
-
-- Press Ctrl-C once to stop a run. If you hold it down, or press it three times or more, while the app server of
-  the run's test phase is up, that server can keep running and hold its port; end it in Task Manager.
-- Ctrl-Break in the first second after `code-runner run` starts can show a Python traceback. Nothing in your
-  repository is changed.
-
 ## Licence
 
 MIT, see `LICENSE`.

@@ -2,11 +2,12 @@
 
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
 from pathlib import Path
 
-from code_runner.halt import Halt
+from code_runner.halt import Halt, shielded
 
 
 class GitError(RuntimeError):
@@ -15,9 +16,11 @@ class GitError(RuntimeError):
 
 def _git(repo: Path, *args: str, check: bool = True,
          env: dict[str, str] | None = None, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
+    # Once a halt ignores Ctrl-C, its git commands must not be ended by it either (P-124).
+    extra = shielded() if signal.getsignal(signal.SIGINT) is signal.SIG_IGN else {}
     proc = subprocess.run(
         ["git", *args], check=False, cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace",
-        env={**os.environ, "FORCE_COLOR": "0", "NO_COLOR": "1", **(env or {})}, input=stdin,
+        env={**os.environ, "FORCE_COLOR": "0", "NO_COLOR": "1", **(env or {})}, input=stdin, **extra,
     )
     if check and proc.returncode != 0:
         raise GitError(f"git {' '.join(args)} failed (exit {proc.returncode}): {proc.stderr.strip()}")

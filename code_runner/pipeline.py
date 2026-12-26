@@ -40,23 +40,20 @@ def run(args: argparse.Namespace, repo: Path) -> int:
         uat_phase(args, repo, state, budget, plan_obj)
         squash_phase(args, repo, state, budget)
         return 0
-    except KeyboardInterrupt:
+    except (Exception, KeyboardInterrupt) as err:  # noqa: BLE001 - HLD §5: any unexpected error ends the run with exit 1
         halt.ignore_interrupts()
-        branch = state.meta.get("branch_name")
-        if branch in (None, old_branch) or gitops.current_branch(repo) != branch:
-            raise  # this run has no agent branch yet: cli prints the line
-        return halt.handle_halt(repo, state, Halt("INTERRUPTED", "stopped by Ctrl-C"))
-    except Halt as h:
-        halt.ignore_interrupts()
-        return halt.handle_halt(repo, state, h)
-    except Exception:  # noqa: BLE001 - HLD §5: any unexpected error ends the run with exit 1
+        if halt.interrupted or isinstance(err, KeyboardInterrupt):
+            branch = state.meta.get("branch_name")
+            if branch in (None, old_branch) or gitops.current_branch(repo) != branch:
+                raise KeyboardInterrupt from None  # this run has no agent branch yet: cli prints the line
+            return halt.handle_halt(repo, state, Halt("INTERRUPTED", "stopped by Ctrl-C"))
+        if isinstance(err, Halt):
+            return halt.handle_halt(repo, state, err)
         traceback.print_exc()
         with contextlib.suppress(Exception):
             pid = state.meta.get("server_pid")
-            if pid:
-                uat.kill_tree(pid)
-                state.meta["server_pid"] = None
-                state.save()
+            if pid and not uat.end_server(state, pid):
+                print(uat.STILL_RUNNING.format(pid=pid))
         if state.meta.get("branch_name"):
             with contextlib.suppress(Exception):
                 gitops.checkpoint(repo, "wip: halted error")
@@ -326,6 +323,9 @@ def uat_phase(args: argparse.Namespace, repo: Path, state: RunState, budget: Bud
             retries += 1
         gitops.checkpoint(repo, "wip: phase-4 uat passing")
         print(f"uat: passing ({retries} retries)")
+    except KeyboardInterrupt:
+        halt.ignore_interrupts()  # before the finally: the next key press must not break off server.stop()
+        raise
     finally:
         server.stop()
 

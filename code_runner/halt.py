@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import signal
+import subprocess
 import sys
 from pathlib import Path
 
@@ -37,11 +38,38 @@ class PreconditionError(Exception):
 PREFLIGHT_REFUSALS: tuple[str, ...] = ("RUN_IN_PROGRESS", "PORT_IN_USE")
 
 
+interrupted = False  # True once Ctrl-C or Ctrl-Break was pressed in this run
+
+
+def _on_interrupt(signum, frame) -> None:
+    global interrupted
+    interrupted = True
+    raise KeyboardInterrupt
+
+
+def install_interrupt_handler() -> None:
+    """For `run`: Ctrl-C and Ctrl-Break raise KeyboardInterrupt and set `interrupted`, because a library that is
+    loading can turn the exception into another error (P-125)."""
+    global interrupted
+    interrupted = False
+    if signal.getsignal(signal.SIGINT) is not signal.SIG_IGN:  # ignored from the start: a background job
+        signal.signal(signal.SIGINT, _on_interrupt)
+    if sys.platform == "win32":
+        signal.signal(signal.SIGBREAK, _on_interrupt)
+
+
 def ignore_interrupts() -> None:
     """Ignore Ctrl-C (and Ctrl-Break) until the process ends: a second key press must not break off a halt."""
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     if sys.platform == "win32":
         signal.signal(signal.SIGBREAK, signal.SIG_IGN)
+
+
+def shielded() -> dict:
+    """Popen options that keep Ctrl-C and Ctrl-Break in this console away from a child process (P-124)."""
+    if sys.platform == "win32":
+        return {"creationflags": subprocess.CREATE_NO_WINDOW}
+    return {"start_new_session": True}
 
 
 def pitfall_line(halt: Halt) -> str:
@@ -68,11 +96,10 @@ def handle_halt(repo: Path, state: RunState, halt: Halt) -> int:
     from code_runner import gitops, uat
 
     pid = state.meta.get("server_pid")
-    if pid:
-        uat.kill_tree(pid)
-        state.meta["server_pid"] = None
-        state.save()
+    ended = uat.end_server(state, pid) if pid else True
     print(f"HALT {halt.status}: {halt.detail}")
+    if not ended:
+        print(uat.STILL_RUNNING.format(pid=pid))
     if halt.status in PREFLIGHT_REFUSALS:
         print(f"branch: {gitops.current_branch(repo)}")
         print("next: finish the run (merge or inspect the branch) or run code-runner abort")
