@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "code-runner"
+version = "0.1.0"
+description = "Stateless console coding agent"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.11"
+dependencies = [
+    "litellm==1.113.5",
+    "tree-sitter-language-pack==2.2.0",
+    "pytest==9.2.0",
+]
+
+[project.scripts]
+code-runner = "code_runner.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["code_runner*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"

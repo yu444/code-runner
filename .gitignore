@@ -1,0 +1,17 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# test artifacts
+test-results/
+playwright-report/
+
+# code-runner working files and settings
+.agent_run/
+.env
+build/
+dist/
