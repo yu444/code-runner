@@ -4,10 +4,11 @@ A small coding agent for your console. It works with your own API key and any Op
 ones such as GLM, DeepSeek or Qwen.
 
 - **Interactive:** type `code-runner` in a Git repository and say what you want in plain words. It reads the code,
-  shows each change as a diff and asks before it edits a file or runs a command. `/diff`, `/undo`, `/test` and
-  `/commit` keep you in control.
+  shows each change as a diff and asks before it edits a file or runs a shell command. Tests run without asking.
+  `/diff`, `/undo`, `/test` and `/commit` keep you in control.
 - **One task, no questions:** `code-runner run --prompt "fix add"` plans the change, writes the code, runs the unit
-  tests (and optionally a check against the running app) and leaves one commit on its own branch.
+  tests (and optionally a check against the running app) and leaves one commit on its own branch. This mode does not ask
+  before it changes files, runs tests or commits.
 
 It is developed and tested on Windows with Python 3.11. It is not a sandbox (see the end of this page).
 
@@ -95,8 +96,9 @@ The model comes from `CHAT_MODEL`, else `CODER_MODEL` in `.env`; `PLANNER_MODEL`
 
 The words `help`, `?`, `exit` and `quit` alone on a line work like `/help` and `/exit`.
 
-Permission modes: `ask` (default: every change and command asks first), `accept-edits` (file edits are allowed,
-commands still ask) and `plan` (read-only tools only). Answer a permission question with `y` (yes), `n` (no),
+Permission modes: `ask` (default: file edits and shell commands ask first; tests run without asking),
+`accept-edits` (file edits are allowed, shell commands still ask) and `plan` (no edits or shell commands; tests can still
+run). The one-shot `code-runner run` mode does not ask. Answer a permission question with `y` (yes), `n` (no),
 `a` (always, for this session) or `e` (edit the instruction).
 
 A failed tool call prints `failed: <reason>` under its tool line.

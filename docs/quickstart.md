@@ -1,7 +1,7 @@
 # Quickstart
 
-code-runner is a coding agent for your console. You type what you want in plain language. It asks before it changes a
-file or runs a command.
+code-runner is a coding agent for your console. You type what you want in plain language. In chat it asks before it changes a
+file or runs a shell command; tests run without asking. The one-shot `code-runner run` mode does not ask.
 
 You need Windows, Git, Python 3.11 and an API key from a model provider. All commands below are for PowerShell.
 
