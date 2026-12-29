@@ -1,11 +1,12 @@
 import argparse
+import io
 import os
 import subprocess
 
 import litellm
 import pytest
 
-from code_runner import config, gitops
+from code_runner import config, gitops, preflight
 from code_runner.halt import PreconditionError
 from code_runner.preflight import check_chat, unknown_model
 from tests.support.repo_factory import make_repo
@@ -29,6 +30,7 @@ def clean_env(monkeypatch, tmp_path):
     clear(monkeypatch)
     for k in ("HOME", "USERPROFILE"):
         monkeypatch.setenv(k, str(tmp_path / "home"))
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))  # the first-run questions meet end of input
 
 
 def missing_line():
@@ -359,3 +361,77 @@ def test_unknown_model_refused_at_start(crepo, place):
         check_chat(args(name if place == "--model" else None), crepo)
     assert str(e.value) == f"{unknown_line(name)} (--model, or CHAT_MODEL or CODER_MODEL in {settings})"
     assert snapshot(crepo) == before
+
+
+# ---- T37: first-run setup ----
+
+SETUP_ANSWERS = "4\nhttp://127.0.0.1:9/v1\nfake-coder\nsk-new\n"
+
+
+@pytest.fixture
+def no_questions(monkeypatch):
+    def asked(_settings):
+        pytest.fail("first_run was called")
+
+    monkeypatch.setattr(preflight, "first_run", asked)
+
+
+def test_first_run_continues(crepo, monkeypatch):
+    (crepo / ".env").unlink()
+    monkeypatch.setattr("sys.stdin", io.StringIO(SETUP_ANSWERS))
+    before = snapshot(crepo)
+    assert check_chat(args(), crepo) == (crepo.resolve(), "openai/fake-coder")
+    assert os.environ["OPENAI_API_KEY"] == "sk-new"
+    assert snapshot(crepo) == before
+
+
+def test_second_start_asks_nothing(crepo, monkeypatch, capsys):
+    (crepo / ".env").unlink()
+    monkeypatch.setattr("sys.stdin", io.StringIO(SETUP_ANSWERS))
+    check_chat(args(), crepo)
+    clear(monkeypatch)
+    capsys.readouterr()
+    assert check_chat(args(), crepo) == (crepo.resolve(), "openai/fake-coder")
+    assert capsys.readouterr().out == ""
+    assert os.environ["OPENAI_API_KEY"] == "sk-new"
+
+
+def test_first_run_asks_even_with_a_model(crepo, monkeypatch, capsys):
+    (crepo / ".env").unlink()
+    monkeypatch.setenv("CODER_MODEL", "openai/from-env")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
+    with pytest.raises(PreconditionError) as e:
+        check_chat(args("openai/flag"), crepo)
+    assert str(e.value) == missing_line()
+    assert "choose 1-4 (Enter to stop): " in capsys.readouterr().out
+    assert not config.user_env_path().parent.exists()
+
+
+def test_first_run_environment_wins(crepo, monkeypatch):
+    (crepo / ".env").unlink()
+    monkeypatch.setattr("sys.stdin", io.StringIO(SETUP_ANSWERS))
+    monkeypatch.setenv("CODER_MODEL", "openai/from-env")
+    assert check_chat(args(), crepo)[1] == "openai/from-env"
+    assert "CODER_MODEL=openai/fake-coder\n" in config.user_env_path().read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("where", ["repo", "user"])
+def test_settings_file_asks_nothing(crepo, no_questions, where):
+    if where == "user":
+        (crepo / ".env").unlink()
+        write_user_file()
+    assert check_chat(args(), crepo) == (crepo.resolve(), "openai/fake-coder")
+
+
+def test_not_a_repository_asks_nothing(tmp_path, monkeypatch, no_questions):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert refusal(plain).startswith("not a git repository")
+
+
+def test_run_asks_nothing(crepo, no_questions):
+    (crepo / ".env").unlink()
+    with pytest.raises(PreconditionError) as e:
+        preflight.check(argparse.Namespace(spec=None, prompt="x", skip_uat=True), crepo)
+    assert str(e.value) == ".env file is missing"

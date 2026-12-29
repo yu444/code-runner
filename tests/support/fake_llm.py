@@ -25,6 +25,7 @@ class FakeLLM:
         else:
             self._answers = list(answers)
         self.requests: list[dict] = []
+        self.auth: list[str] = []  # the Authorization header of each request
         self.url = ""
         self.release = threading.Event()
         self._lock = threading.Lock()
@@ -108,6 +109,7 @@ class FakeLLM:
                     return
                 with fake._lock:
                     fake.requests.append(body)
+                    fake.auth.append(self.headers.get("Authorization", ""))
                 model = body.get("model", "") if isinstance(body, dict) else ""
                 stream = bool(body.get("stream")) if isinstance(body, dict) else False
                 nxt = fake._next(model)

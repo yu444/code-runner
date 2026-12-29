@@ -1,11 +1,68 @@
-"""Precondition checks for `code-runner run` (UC-01). Reads only; writes no file."""
+"""Precondition checks for `code-runner run` (UC-01) and the session (UC-08), with its first-run setup."""
 
 import argparse
+import getpass
 import os
+import sys
 from pathlib import Path
 
 from code_runner import config, gitops, runners
 from code_runner.halt import PreconditionError
+
+SERVICES: dict[str, tuple[str, str]] = {  # choice: (default model, address)
+    "1": ("glm-4.6", "https://api.z.ai/api/paas/v4"),
+    "2": ("deepseek-flash", "https://api.deepseek.com"),
+    "3": ("gpt-4o-mini", ""),
+    "4": ("", ""),
+}
+
+
+def _ask(prompt: str, secret: bool = False) -> str | None:
+    """One stripped answer; None at end of input or when it holds a control character (a failed paste)."""
+    try:
+        answer = (getpass.getpass(prompt) if secret and sys.stdin.isatty() else input(prompt)).strip()
+    except EOFError:
+        print()
+        return None
+    return answer if answer.isprintable() else None
+
+
+def first_run(settings: Path) -> bool:
+    """Ask for the service, the model and the key and write the user settings file (UC-08, First-run setup).
+    False: stopped, nothing written. Ctrl-C at a question ends the program with exit code 1."""
+    try:
+        print(f"no settings yet; set up now (saved in {settings})\n1) GLM (z.ai)\n2) DeepSeek\n3) OpenAI\n"
+              "4) other OpenAI-compatible service")
+        choice = _ask("choose 1-4 (Enter to stop): ")
+        if choice not in SERVICES:
+            return False
+        default, address = SERVICES[choice]
+        if choice == "4":
+            address = _ask("address (https://...): ")
+            if not address or not address.startswith(("http://", "https://")):
+                return False
+        answer = _ask(f"model [{default}]: " if default else "model: ")
+        model = answer or default
+        if answer is None or not model:
+            return False
+        key = _ask("API key: ", secret=True)
+        if not key:
+            return False
+    except KeyboardInterrupt:
+        print("\ninterrupted: nothing was saved")
+        raise SystemExit(1) from None
+    if not model.startswith("openai/"):
+        model = f"openai/{model}"
+    base = f"OPENAI_API_BASE={address}\n" if address else ""
+    try:
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        # "x" never overwrites a file; 0o600 because the file holds a key
+        with open(settings, "x", encoding="utf-8", newline="\n", opener=lambda p, f: os.open(p, f, 0o600)) as file:
+            file.write(f"CODER_MODEL={model}\n{base}OPENAI_API_KEY={key}\n")
+    except OSError as err:
+        raise PreconditionError(f"cannot write {settings}: {err.strerror}") from None
+    print(f"saved {settings}")
+    return True
 
 
 def unknown_model(model: str) -> str:
@@ -22,13 +79,13 @@ def unknown_model(model: str) -> str:
 
 
 def check_chat(args: argparse.Namespace, cwd: Path) -> tuple[Path, str]:
-    """Chat preconditions (UC-08); returns (root, model). Writes no file."""
+    """Chat preconditions (UC-08); returns (root, model). Only first_run writes a file."""
     if not gitops.is_git_repo(cwd):
         raise PreconditionError(f'not a git repository: {cwd}; run "git init" in your project folder, then start again')
     root = gitops.repo_root(cwd)
     settings = config.settings_path(root)
     in_repo = settings == root / ".env"
-    if not settings.is_file():
+    if not settings.is_file() and not first_run(settings):
         raise PreconditionError(f".env file is missing; create {settings} with the lines CODER_MODEL=<model name> "
                                 "and OPENAI_API_KEY=<your key> (or the key your provider needs)")
     if in_repo and not gitops.is_ignored(root, ".env"):

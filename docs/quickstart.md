@@ -14,7 +14,9 @@ py -3.11 -m pip install "git+https://github.com/yu444/code-runner"
 If you have a copy of the code-runner folder instead, install from it (`py -3.11 -m venv .venv`, then
 `.venv\Scripts\python -m pip install -e .`) and start with its `code-runner.cmd` in step 3.
 
-## 2. Create the settings file (once)
+## 2. Settings (once)
+
+You can skip this: the first start (step 3) asks for these and saves them. To write the file yourself:
 
 ```powershell
 New-Item -ItemType Directory -Force "$env:USERPROFILE\.code-runner"

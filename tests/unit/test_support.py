@@ -54,6 +54,18 @@ def test_fake_llm_per_model():
         assert e.value.code == 500
 
 
+def test_fake_llm_records_auth():
+    with FakeLLM(["a", "b"]) as llm:
+        body = json.dumps({"model": "m", "messages": []}).encode()
+        req = urllib.request.Request(llm.url + "/chat/completions", data=body, method="POST",
+                                     headers={"Content-Type": "application/json", "Authorization": "Bearer k"})
+        with urllib.request.urlopen(req, timeout=5):
+            pass
+        _post(llm.url, "m")
+        assert llm.auth == ["Bearer k", ""]
+        assert len(llm.requests) == 2
+
+
 @pytest.mark.skipif(shutil.which("git") is None, reason="git not on PATH")
 def test_make_repo(tmp_path):
     root = make_repo(tmp_path)

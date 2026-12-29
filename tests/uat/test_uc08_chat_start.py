@@ -713,6 +713,142 @@ def test_tc172_plain_errors_for_every_failure(tmp_path):
     assert "/retry" in errors[0], errors[0]
 
 
+def test_tc176_first_run_setup_saves_and_starts(tmp_path):
+    """TC-176 first start asks for service, address, model and key, saves the user settings and starts the session."""
+    fake = _fake_for(["hello", "again"])
+    try:
+        repo = make_repo(tmp_path / "crepo", chat=True, llm_base_url=fake.url)
+        (repo / ".env").unlink()
+        env = _env(tmp_path)
+        key = "sk-t37-first-run-key-8c41"
+        settings = tmp_path / "home" / ".code-runner" / ".env"
+        stdin = f"4\n{fake.url}\nfake-coder\n{key}\nhi\n/exit\n"
+        result = _run(repo, ["chat"], env, stdin=stdin)
+        assert result.returncode == 0, (
+            f"{result.returncode} {result.stdout!r} {result.stderr!r}"
+        )
+        out = result.stdout
+        markers = [
+            f"no settings yet; set up now (saved in {settings})",
+            "1) GLM (z.ai)",
+            "2) DeepSeek",
+            "3) OpenAI",
+            "4) other OpenAI-compatible service",
+            "choose 1-4 (Enter to stop): ",
+            "address (https://...): ",
+            "model: ",
+            "API key: ",
+            f"saved {settings}",
+            "hello",
+        ]
+        start = 0
+        for marker in markers:
+            index = out.find(marker, start)
+            assert index >= 0, f"{marker!r} missing after position {start} in {out!r}"
+            start = index + len(marker)
+
+        expected = (
+            "CODER_MODEL=openai/fake-coder\n"
+            f"OPENAI_API_BASE={fake.url}\n"
+            f"OPENAI_API_KEY={key}\n"
+        ).encode()
+        assert settings.read_bytes() == expected, settings.read_bytes()
+        assert fake.auth == [f"Bearer {key}"], fake.auth
+        assert len(fake.requests) == 1, fake.requests
+        assert fake.requests[0]["model"] == "fake-coder", fake.requests[0].get("model")
+        assert key not in result.stdout and key not in result.stderr
+
+        second = _run(repo, ["chat"], env, stdin="hi again\n/exit\n")
+        assert second.returncode == 0, (
+            f"{second.returncode} {second.stdout!r} {second.stderr!r}"
+        )
+        assert "no settings yet" not in second.stdout, second.stdout
+        assert "again" in second.stdout, second.stdout
+        assert len(fake.requests) == 2, fake.requests
+        assert fake.auth[1] == f"Bearer {key}", fake.auth
+        assert key not in second.stdout and key not in second.stderr
+    finally:
+        fake.stop()
+
+
+def test_tc177_first_run_refusals_and_no_questions(tmp_path):
+    """TC-177 wrong or missing setup answers exit 2 and write nothing; repo .env, run and non-repos ask nothing."""
+    fake = _fake_for([])
+    try:
+        refusals = [
+            ("empty", "", None),
+            ("nine", "9\n", None),
+            ("bad_address", "4\nftp://x\n", "address (https://...): "),
+            ("empty_key", "2\n\n\n", "model [deepseek-flash]: "),
+        ]
+        for name, stdin, extra_prompt in refusals:
+            part = tmp_path / name
+            part.mkdir()
+            env = _env(part)
+            repo = make_repo(part / "crepo", chat=True, llm_base_url=fake.url)
+            (repo / ".env").unlink()
+            settings = part / "home" / ".code-runner" / ".env"
+            result = _run(repo, ["chat"], env, stdin=stdin)
+            assert result.returncode == 2, (
+                f"{name}: {result.returncode} {result.stdout!r} {result.stderr!r}"
+            )
+            _assert_error_line(result, ".env file is missing; ")
+            assert f"no settings yet; set up now (saved in {settings})" in result.stdout, (
+                name, result.stdout
+            )
+            assert "choose 1-4 (Enter to stop): " in result.stdout, (name, result.stdout)
+            if extra_prompt:
+                assert extra_prompt in result.stdout, (name, result.stdout)
+            assert not settings.exists(), name
+            assert not settings.parent.exists(), name
+
+        # (e) repository with .env asks nothing and exits 0
+        part = tmp_path / "withe"
+        part.mkdir()
+        env = _env(part)
+        repo = make_repo(part / "crepo", chat=True, llm_base_url=fake.url)
+        settings = part / "home" / ".code-runner" / ".env"
+        result = _run(repo, ["chat"], env, stdin="/exit\n")
+        assert result.returncode == 0, (
+            f"with .env: {result.returncode} {result.stdout!r} {result.stderr!r}"
+        )
+        assert "no settings yet" not in result.stdout, result.stdout
+        assert not settings.exists()
+
+        # (f) batch run without .env asks nothing
+        part = tmp_path / "run"
+        part.mkdir()
+        env = _env(part)
+        repo = make_repo(part / "crepo", chat=True, llm_base_url=fake.url)
+        (repo / ".env").unlink()
+        settings = part / "home" / ".code-runner" / ".env"
+        result = _run(repo, ["run", "--prompt", "x", "--skip-uat"], env)
+        assert result.returncode == 2, (
+            f"run: {result.returncode} {result.stdout!r} {result.stderr!r}"
+        )
+        _assert_error_line(result, ".env file is missing")
+        assert "no settings yet" not in result.stdout, result.stdout
+        assert not settings.exists()
+
+        # (g) a folder that is not a Git repository asks nothing
+        part = tmp_path / "plain"
+        part.mkdir()
+        env = _env(part)
+        folder = part / "notrepo"
+        folder.mkdir()
+        settings = part / "home" / ".code-runner" / ".env"
+        result = _run(folder, ["chat"], env, stdin="")
+        assert result.returncode == 2, (
+            f"not a repo: {result.returncode} {result.stdout!r} {result.stderr!r}"
+        )
+        _assert_error_line(result, "not a git repository")
+        assert "no settings yet" not in result.stdout, result.stdout
+        assert not settings.exists()
+        assert fake.requests == [], fake.requests
+    finally:
+        fake.stop()
+
+
 def test_tc170_price_warning_once_and_nearest_command(tmp_path):
     """TC-170 the missing-price warning appears once; a mistyped command names the nearest real one."""
     fake = _fake_for(["answer one", "answer two"])

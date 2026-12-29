@@ -20,8 +20,9 @@ You need Git and Python 3.11. One line installs the `code-runner` command:
 py -3.11 -m pip install "git+https://github.com/yu444/code-runner"
 ```
 
-With `pipx`: `pipx install "git+https://github.com/yu444/code-runner"`. Then put your model and API key in the settings
-file and type `code-runner` in any Git repository: [the quickstart](docs/quickstart.md) shows both steps (about 3 minutes).
+With `pipx`: `pipx install "git+https://github.com/yu444/code-runner"`. Then type `code-runner` in any Git
+repository. The first start asks for your model service and API key and saves them; you can also write the settings file
+yourself. [The quickstart](docs/quickstart.md) shows both (about 3 minutes).
 
 To work on code-runner itself, clone it and install it in a virtual environment:
 
@@ -129,8 +130,8 @@ Put a `.env` file in the target repository root with `KEY=VALUE` lines:
 - Optional `OPENAI_API_BASE` for an OpenAI-compatible endpoint.
 
 An interactive session in a repository without `.env` reads `~/.code-runner/.env` (on Windows
-`%USERPROFILE%\.code-runner\.env`), in the same format, so you write the settings once. When the repository has a `.env`,
-only that file is used. `code-runner run` always needs the repository `.env`.
+`%USERPROFILE%\.code-runner\.env`), in the same format. If that file does not exist either, the session asks for the
+settings and writes it. When the repository has a `.env`, only that file is used. `code-runner run` always needs the repository `.env`.
 
 The repository `.env` must be git-ignored. Values already in the environment win over both files. In PowerShell set one
 with:
