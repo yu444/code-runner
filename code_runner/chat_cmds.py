@@ -131,12 +131,15 @@ def _init(session, arg: str) -> None:
     try:
         result = chat_llm.stream_turn(session, msgs, [])
         text = result.text or ""
-        if not text.strip():
+        if not text.strip() and not result.cut:
             raise ValueError("empty reply")
     except Exception as err:  # noqa: BLE001 - includes Halt for a limit
         print(f"error: /init failed: {chat_llm.error_text(err, root, '/init')}; AGENT.md not written")
         return
     print()
+    if result.cut:
+        print(f"error: /init failed: the reply was cut off at {chat_llm.MAX_REPLY_TOKENS} tokens; AGENT.md not written")
+        return
     text = _strip_fence(text)
     target = root / "AGENT.md"
     prompt = "AGENT.md exists; overwrite it? [y/n] " if target.exists() else "Write AGENT.md? [y/n] "

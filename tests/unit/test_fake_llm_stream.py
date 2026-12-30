@@ -119,6 +119,29 @@ def test_fake_cut_then_next_answer():
     assert b"next" in body and b"[DONE]" in body
 
 
+CALLS = [{"name": "read_file", "args": {"path": "a.py"}}]
+
+
+def plain_finish(fake):
+    return json.loads(post(fake.url, {"model": "m"}).read())["choices"][0]["finish_reason"]
+
+
+def test_fake_finish_reason():
+    with FakeLLM([{"text": "t", "finish_reason": "length"}, {"tool_calls": CALLS, "finish_reason": "length"},
+                  {"text": "t", "finish_reason": "length"}]) as fake:
+        assert stream(fake).choices[0].finish_reason == "length"
+        assert stream(fake).choices[0].finish_reason == "length"
+        assert plain_finish(fake) == "length"
+
+
+def test_fake_finish_reason_default():
+    with FakeLLM(["t", {"tool_calls": CALLS}, "t", {"tool_calls": CALLS}]) as fake:
+        assert stream(fake).choices[0].finish_reason == "stop"
+        assert stream(fake).choices[0].finish_reason == "tool_calls"
+        assert plain_finish(fake) == "stop"
+        assert plain_finish(fake) == "tool_calls"
+
+
 def test_fake_body_ignores_other_keys():
     with FakeLLM([{"body": "", "text": "t", "stream_error": "e", "cut": True}]) as fake:
         resp = post(fake.url, STREAM)

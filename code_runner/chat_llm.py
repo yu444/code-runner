@@ -22,6 +22,7 @@ class TurnResult:
     text: str
     tool_calls: list[dict]
     usage: dict
+    cut: bool = False  # the provider stopped the reply at MAX_REPLY_TOKENS
 
 
 def sent_messages(messages: list[dict]) -> list[dict]:
@@ -130,4 +131,5 @@ def stream_turn(session, messages: list[dict], tools: list[dict]) -> TurnResult:
         raise RuntimeError(NO_ANSWER)  # a 200 body that is not a stream: litellm reports an empty reply
     session.budget.record(model, resp, "chat")
     usage = {"prompt_tokens": resp.usage.prompt_tokens or 0, "completion_tokens": resp.usage.completion_tokens or 0}
-    return TurnResult(text=message.content or "", tool_calls=calls, usage=usage)
+    cut = getattr(resp.choices[0], "finish_reason", None) == "length"
+    return TurnResult(text=message.content or "", tool_calls=calls, usage=usage, cut=cut)

@@ -320,6 +320,64 @@ def test_stream_turn_sets_flag_unknown_provider(tmp_path, monkeypatch, fake_fact
     assert litellm.suppress_debug_info is True
 
 
+# ---- T38: cut replies ----
+
+NOTE = "note: the reply was cut off at 4096 tokens; type continue for the rest"
+
+
+def test_cut_reply_note_then_continue(tmp_path, monkeypatch, fake_factory, capsys):
+    fake, _root = setup(tmp_path, monkeypatch, fake_factory,
+                        [{"text": "half an ans", "finish_reason": "length"}, "second part"])
+    assert run_main(monkeypatch, "q\ncontinue\n/exit\n") == 0
+    out = capsys.readouterr().out
+    assert out.splitlines().count(NOTE) == 1 and out.count(NOTE) == 1
+    at_note = out.index(NOTE)
+    assert out.index("half an ans") < at_note < out.index("done: ") < out.index("second part")
+    assert len(fake.requests) == 2
+    assert [m["content"] for m in fake.requests[1]["messages"][-2:]] == ["half an ans", "continue"]
+
+
+def test_cut_reply_with_invalid_edit(tmp_path, monkeypatch, fake_factory, capsys):
+    call = {"name": "edit_file", "args": '{"path": "src/calc.py", "sea'}
+    fake, root = setup(tmp_path, monkeypatch, fake_factory,
+                       [{"tool_calls": [call], "finish_reason": "length"}, "ok"])
+    before = (root / "src" / "calc.py").read_bytes()
+    make_session(root).run_request("fix")
+    out = capsys.readouterr().out
+    assert out.count(NOTE) == 1
+    assert out.index(NOTE) < out.index("failed: invalid arguments for edit_file")
+    assert (root / "src" / "calc.py").read_bytes() == before
+    assert len(fake.requests) == 2
+
+
+def test_cut_reply_without_text(tmp_path, monkeypatch, fake_factory, capsys):
+    _fake, root = setup(tmp_path, monkeypatch, fake_factory, [{"text": "", "finish_reason": "length"}])
+    make_session(root).run_request("q")
+    out = capsys.readouterr().out
+    assert out.index(NOTE) < out.index("done: ")
+    assert "error:" not in out
+
+
+def test_cut_reply_is_not_repeated_and_logged_ok(tmp_path, monkeypatch, fake_factory):
+    fake, root = setup(tmp_path, monkeypatch, fake_factory, [{"text": "half", "finish_reason": "length"}, "unused"])
+    logged = []
+    s = make_session(root)
+    monkeypatch.setattr(s.budget.state, "log_call", lambda *a: logged.append(a[-1]))
+    s.run_request("q")
+    assert len(fake.requests) == 1
+    assert logged == ["ok"]
+
+
+def test_whole_reply_has_no_note(tmp_path, monkeypatch, fake_factory, capsys):
+    call = {"tool_calls": [{"name": "read_file", "args": {"path": "src/calc.py"}}]}
+    fake, root = setup(tmp_path, monkeypatch, fake_factory, ["hello", call, "done"])
+    s = make_session(root)
+    s.run_request("hi")
+    s.run_request("read")
+    assert len(fake.requests) == 3
+    assert "cut off" not in capsys.readouterr().out
+
+
 # ---- T18: request flow ----
 
 READ_CALC = {"tool_calls": [{"name": "read_file", "args": {"path": "src/calc.py"}}]}

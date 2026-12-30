@@ -1,7 +1,8 @@
 """Fake OpenAI-compatible chat-completions server used by tests (standard library only).
 
 Script answers: a str (text), or a dict with any of "text", "tool_calls" ([{"name", "args"}]),
-"status" (+ "error"), "usage" ({"prompt_tokens", "completion_tokens"}) and "stall" (seconds to wait before the text).
+"status" (+ "error"), "usage" ({"prompt_tokens", "completion_tokens"}), "stall" (seconds to wait before the text),
+"finish_reason" (default: "tool_calls" or "stop"; "length" marks a reply cut off at the token limit).
 Failures inside a 200 answer: "body" (this text is the whole body, for any request; other keys are ignored) and,
 streaming only, after "text": "stream_error" (the message of an error event; without "text" it is the first event)
 or "cut" (True: the connection ends before the answer is complete).
@@ -68,7 +69,7 @@ class FakeLLM:
                 self.wfile.flush()
 
             def _stream(self, number: int, model: str, text: str, calls: list[dict], usage: dict,
-                        stall: float, error: str | None, cut: bool) -> None:
+                        stall: float, error: str | None, cut: bool, finish: str) -> None:
                 base = {"id": f"fake-{number}", "object": "chat.completion.chunk", "created": int(time.time()),
                         "model": model}
 
@@ -94,7 +95,7 @@ class FakeLLM:
                     return
                 for i, call in enumerate(calls):
                     self._event(chunk({"tool_calls": [{"index": i, **call}]}))
-                self._event(chunk({}, "tool_calls" if calls else "stop"))
+                self._event(chunk({}, finish))
                 self._event({**base, "choices": [], "usage": usage})
                 self._event("[DONE]")
 
@@ -140,9 +141,10 @@ class FakeLLM:
                 u = answer.get("usage") or {}
                 pt, ct = u.get("prompt_tokens", 10), u.get("completion_tokens", 5)
                 usage = {"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": pt + ct}
+                finish = answer.get("finish_reason") or ("tool_calls" if calls else "stop")
                 if stream:
                     self._stream(number, model, text, calls, usage, float(answer.get("stall") or 0),
-                                 answer.get("stream_error"), bool(answer.get("cut")))
+                                 answer.get("stream_error"), bool(answer.get("cut")), finish)
                     return
                 if answer.get("stall"):
                     fake.release.wait(float(answer["stall"]))
@@ -157,7 +159,7 @@ class FakeLLM:
                     "choices": [{
                         "index": 0,
                         "message": message,
-                        "finish_reason": "tool_calls" if calls else "stop",
+                        "finish_reason": finish,
                     }],
                     "usage": usage,
                 })

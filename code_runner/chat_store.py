@@ -144,12 +144,15 @@ def compact(session) -> bool:
     try:
         result = chat_llm.stream_turn(session, request, [])
         text = (result.text or "").strip()
-        if not text:
+        if not text and not result.cut:
             raise ValueError("empty summary")
     except Exception as err:  # noqa: BLE001 - includes Halt for a limit
         print(f"error: compact failed: {chat_llm.error_text(err, session.root, '/compact')}; conversation unchanged")
         return False
     print()
+    if result.cut:
+        print(f"error: compact failed: the reply was cut off at {chat_llm.MAX_REPLY_TOKENS} tokens; conversation unchanged")
+        return False
     session.messages = head + [{"role": "user", "content": "(note: summary of the earlier conversation)\n" + text}] \
         + rest[k:]
     session.save()

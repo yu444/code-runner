@@ -45,7 +45,7 @@ class RunState:
 
     def log_call(self, phase: str, model: str, prompt_tokens: int, completion_tokens: int,
                  cost_usd: float | None, status: str) -> None:
-        if status not in ("ok", "error"):
+        if status not in ("ok", "error", "cut"):
             raise ValueError(f"bad status: {status}")
         self.dir.mkdir(parents=True, exist_ok=True)
         path = self.dir / "run_log.csv"

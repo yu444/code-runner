@@ -37,7 +37,7 @@ class Budget:
         if self._spent_cost + p + c > self.max_cost:
             raise Halt("BUDGET_EXCEEDED", f"{phase} cost")
 
-    def record(self, model: str, response: Any, phase: str) -> None:
+    def record(self, model: str, response: Any, phase: str, status: str = "ok") -> None:
         pt = response.usage.prompt_tokens or 0
         ct = response.usage.completion_tokens or 0
         import litellm
@@ -58,4 +58,4 @@ class Budget:
             self._spent_cost += cost
         meta["total_cost_usd"] = None if self._cost_unknown else self._spent_cost
         self.state.save()
-        self.state.log_call(phase, model, pt, ct, cost, "ok")
+        self.state.log_call(phase, model, pt, ct, cost, status)

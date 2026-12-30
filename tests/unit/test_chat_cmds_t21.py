@@ -380,6 +380,85 @@ def test_no_auto_compact_at_exactly_80_percent(root, monkeypatch, capsys):
     assert "notice:" not in capsys.readouterr().out and events == ["turn"]
 
 
+# T39: a cut reply is not used by /compact, the automatic compact and /init
+
+COMPACT_CUT = (f"error: compact failed: the reply was cut off at {chat_llm.MAX_REPLY_TOKENS} tokens; "
+               "conversation unchanged")
+INIT_CUT = f"error: /init failed: the reply was cut off at {chat_llm.MAX_REPLY_TOKENS} tokens; AGENT.md not written"
+
+
+def cut_turn(monkeypatch, text, calls):
+    """Patch stream_turn: print the text like the real one and return it as cut off."""
+    def turn(session, messages, tools):
+        calls.append([dict(m) for m in messages])
+        print(text, end="", flush=True)
+        return TurnResult(text=text, tool_calls=[], usage={}, cut=True)
+
+    monkeypatch.setattr(chat_llm, "stream_turn", turn)
+
+
+@pytest.mark.parametrize("text", ["HALF", ""])
+def test_compact_cut_reply_keeps_conversation(root, monkeypatch, capsys, text):
+    calls = []
+    cut_turn(monkeypatch, text, calls)
+    s = make_session(root)
+    s.messages += history(12)
+    before = [dict(m) for m in s.messages]
+    assert chat_store.compact(s) is False
+    out = capsys.readouterr().out
+    assert COMPACT_CUT in out.splitlines() and "compacted:" not in out
+    assert s.messages == before and len(calls) == 1
+
+
+def test_auto_compact_cut_reply_sends_full_conversation(root, monkeypatch, capsys):
+    s = make_session(root, max_tokens=100000)
+    s.messages += history(8)
+    monkeypatch.setattr(chat_store, "context_window", lambda model: 1000)
+    monkeypatch.setattr(chat_store, "token_count", lambda session: 900)
+    calls = []
+
+    def turn(session, messages, tools):
+        calls.append([dict(m) for m in messages])
+        first = len(calls) == 1
+        text = "HALF" if first else "ok"
+        print(text, end="", flush=True)
+        return TurnResult(text=text, tool_calls=[], usage={}, cut=first)
+
+    monkeypatch.setattr(chat_llm, "stream_turn", turn)
+    s.run_request("big")
+    assert COMPACT_CUT in capsys.readouterr().out.splitlines()
+    assert len(calls) == 2
+    contents = [m["content"] for m in calls[1]]
+    assert contents[1:] == [*(f"m{i}" for i in range(8)), "big"]
+    assert not [c for c in contents if "HALF" in c]
+
+
+@pytest.mark.parametrize("text", ["# Half", "", "```markdown\n# Half"])
+def test_init_cut_reply_writes_nothing(root, monkeypatch, capsys, text):
+    calls, prompts = [], []
+    cut_turn(monkeypatch, text, calls)
+    s = make_session(root)
+    before = s.agent_md
+    answers(s, monkeypatch, [], prompts)
+    s.handle_line("/init")
+    assert INIT_CUT in capsys.readouterr().out.splitlines()
+    assert prompts == [] and len(calls) == 1
+    assert not (root / "AGENT.md").exists() and s.agent_md == before
+
+
+def test_init_cut_reply_keeps_existing_agent_md(root, monkeypatch, capsys):
+    (root / "AGENT.md").write_bytes(b"OLD RULES\n")
+    calls, prompts = [], []
+    cut_turn(monkeypatch, "# Half", calls)
+    s = make_session(root)
+    s.agent_md = "OLD RULES\n"  # as chat.main loads it at the start
+    answers(s, monkeypatch, [], prompts)
+    s.handle_line("/init")
+    assert INIT_CUT in capsys.readouterr().out.splitlines()
+    assert (root / "AGENT.md").read_bytes() == b"OLD RULES\n" and s.agent_md == "OLD RULES\n"
+    assert prompts == [] and len(calls) == 1
+
+
 # 4.5 new / clear
 
 
@@ -848,6 +927,34 @@ def test_compact_provider_error_is_plain(tmp_path, monkeypatch, fake_factory, ca
     assert ("error: compact failed: rate limit reached (quota used up); wait a moment, then type /compact; "
             "conversation unchanged") in capsys.readouterr().out.splitlines()
     assert s.messages == before
+
+
+def test_compact_works_after_a_cut_reply(tmp_path, monkeypatch, fake_factory, capsys):
+    # T39: through the real stream_turn; the cut call counts in tokens, and the next /compact is a normal one.
+    usage = {"prompt_tokens": 100, "completion_tokens": 20}
+    fake, r = main_setup(tmp_path, monkeypatch, fake_factory,
+                         [{"text": "HALF", "finish_reason": "length", "usage": usage}, "WHOLE"])
+    s = make_session(r, max_tokens=100000)
+    s.messages += history(12)
+    before = [dict(m) for m in s.messages]
+    s.handle_line("/compact")
+    assert COMPACT_CUT in capsys.readouterr().out.splitlines()
+    assert s.messages == before and len(fake.requests) == 1 and s.meta["total_tokens"] == 120
+    s.handle_line("/compact")
+    out = capsys.readouterr().out
+    assert "compacted: tokens before" in out and "error:" not in out and len(fake.requests) == 2
+    assert s.messages[1]["content"].endswith("\nWHOLE") and s.messages[2:] == before[-6:]
+
+
+def test_init_cut_reply_counts_in_tokens(tmp_path, monkeypatch, fake_factory, capsys):
+    usage = {"prompt_tokens": 100, "completion_tokens": 20}
+    fake, r = main_setup(tmp_path, monkeypatch, fake_factory,
+                         [{"text": "# Half rul", "finish_reason": "length", "usage": usage}, "unused"])
+    s = make_session(r, max_tokens=100000)
+    answers(s, monkeypatch, [])  # a question would fail the test
+    s.handle_line("/init")
+    assert INIT_CUT in capsys.readouterr().out.splitlines()
+    assert len(fake.requests) == 1 and s.meta["total_tokens"] == 120 and not (r / "AGENT.md").exists()
 
 
 def chat_args(resume=False):

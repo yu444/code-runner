@@ -8,6 +8,7 @@ from code_runner import gitops, pipeline, prompts
 from code_runner.budget import Budget
 from code_runner.halt import Halt
 from code_runner.state import RunState
+from tests.support.fake_llm import FakeLLM
 from tests.support.repo_factory import make_repo
 
 ENV_KEYS = ("PLANNER_MODEL", "CODER_MODEL", "OPENAI_API_KEY", "OPENAI_API_BASE")
@@ -199,6 +200,21 @@ def test_squash_phase_empty_answer(repo, rec, capsys):
     squash(repo, setup_state(repo, retries=[RETRY]))
     assert "pitfall: empty answer dropped" in capsys.readouterr().out
     assert not (repo / ".agent" / "pitfalls.md").exists()
+
+
+def test_tc182_cut_pitfall_reply_is_dropped(repo, monkeypatch, capsys):
+    """TC-182 a cut pitfall reply is dropped and the run still ends with its commit."""
+    base = gitops.head_sha(repo)
+    change(repo)
+    state = setup_state(repo, retries=[RETRY])
+    with FakeLLM([{"text": "half a li", "finish_reason": "length"}]) as fake:
+        monkeypatch.setenv("OPENAI_API_BASE", fake.url)
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-fake")
+        pipeline.squash_phase(None, repo, state, Budget(300000, 5.0, state))
+    assert [r["max_tokens"] for r in fake.requests] == [100]
+    assert "pitfall: empty answer dropped" in capsys.readouterr().out
+    assert not (repo / ".agent" / "pitfalls.md").exists()
+    assert git(repo, "log", "--format=%s", f"{base}..HEAD").stdout.splitlines() == ["feat: fix add"]
 
 
 def test_squash_phase_budget_skip(repo, rec, capsys):

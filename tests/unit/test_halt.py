@@ -6,6 +6,7 @@ EXPECTED = [
     "RUN_IN_PROGRESS", "FAILED_PLAN", "FAILED_PATCH", "FAILED_NO_TESTS", "FAILED_TEST_RUNNER",
     "FAILED_MISSING_DEPENDENCY", "FAILED_UNIT_TESTS", "FAILED_REGRESSION", "PORT_IN_USE",
     "FAILED_SERVER_START", "FAILED_UAT", "INTERRUPTED", "FAILED_COMMIT_HOOK", "BUDGET_EXCEEDED",
+    "REPLY_CUT_OFF",
 ]
 
 
@@ -17,8 +18,8 @@ def test_halt_fields():
     assert isinstance(h, Exception)
 
 
-def test_halt_all_14_statuses():
-    assert len(STATUSES) == 14
+def test_halt_all_15_statuses():
+    assert len(STATUSES) == 15
     assert list(STATUSES) == EXPECTED
     for s in STATUSES:
         assert Halt(s, "d").status == s
@@ -63,8 +64,11 @@ def git(repo, *args):
     (Halt("BUDGET_EXCEEDED", "plan tokens"), "BUDGET_EXCEEDED: plan tokens (unresolved)"),
     (Halt("FAILED_UAT", "a\nb"), "FAILED_UAT: a (unresolved)"),
     (Halt("FAILED_PLAN", "src/x.py (unresolved)\nsecond line"), "FAILED_PLAN: src/x.py (unresolved)"),
+    (Halt("REPLY_CUT_OFF", "plan reply cut off at 8000 tokens"),
+     "REPLY_CUT_OFF: plan reply cut off at 8000 tokens (unresolved)"),
 ], ids=["test_pitfall_line_plan_path", "test_pitfall_line_plan_invalid", "test_pitfall_line_other_status",
-        "test_pitfall_line_multiline_detail", "test_pitfall_line_plan_multiline_cut_first"])
+        "test_pitfall_line_multiline_detail", "test_pitfall_line_plan_multiline_cut_first",
+        "test_pitfall_line_reply_cut_off"])
 def test_pitfall_line(halt, expected):
     assert pitfall_line(halt) == expected
 

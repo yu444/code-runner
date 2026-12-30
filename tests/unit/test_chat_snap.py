@@ -309,6 +309,29 @@ def test_commit_generate(crepo, capsys, monkeypatch):
     assert "commit cancelled" in out and not moved
 
 
+@pytest.mark.parametrize("text", ["Fix the ad", ""])
+def test_commit_generate_cut_reply(crepo, capsys, monkeypatch, text):
+    calls = []
+
+    def fake(sess, messages, tools):
+        calls.append(messages)
+        print(text, end="", flush=True)  # like the real one: no final newline
+        return TurnResult(text, [], {}, True)
+
+    monkeypatch.setattr(chat_llm, "stream_turn", fake)
+    head0 = git(crepo, "rev-parse", "HEAD")
+    s = session(crepo, ["g"])
+    begin(s)
+    write(crepo, CALC, b"changed\n")
+    chat_snap.commit_session(s, "")
+    out = capsys.readouterr().out
+    lines = out.splitlines()
+    at = lines.index(f"error: the reply was cut off at {chat_llm.MAX_REPLY_TOKENS} tokens")
+    assert lines[at + 1] == "commit cancelled" and "proposed:" not in out
+    assert git(crepo, "rev-parse", "HEAD") == head0 and git(crepo, "diff", "--cached") == ""
+    assert (crepo / CALC).read_bytes() == b"changed\n" and len(calls) == 1
+
+
 def test_commit_with_deleted_file(crepo):
     s = session(crepo)
     begin(s)

@@ -147,8 +147,8 @@ Without `--skip-uat` the repo needs `.agent/config.toml` (see below).
 
 | Key | Meaning |
 |---|---|
-| `unit_test_cmd` | Command that runs the unit tests |
-| `full_suite_cmd` | Command that runs the full suite |
+| `unit_test_cmd` | Replaces the targeted test command; the test files are appended to it (.NET: one test class per call). It does not change the baseline |
+| `full_suite_cmd` | Replaces the full-suite command, used for the baseline and for the regression check after the change |
 | `server_start_cmd` | Command that starts the app for UAT |
 | `health_url` | URL polled until the app is ready |
 | `port` | Port the app listens on (1-65535) |

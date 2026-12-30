@@ -261,6 +261,9 @@ def generate_message(session, diff: str) -> str | None:
     except Exception as err:  # noqa: BLE001 - includes Halt for a limit
         print(f"error: {chat_llm.error_text(err, session.root, '/commit')}")
         return None
+    if result.cut:
+        print(f"\nerror: the reply was cut off at {chat_llm.MAX_REPLY_TOKENS} tokens")
+        return None
     for line in (result.text or "").splitlines():
         subject = line.strip().strip("\"'`").strip()
         if subject:

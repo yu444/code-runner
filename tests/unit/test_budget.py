@@ -159,6 +159,16 @@ def test_record_saves_meta(tmp_path, monkeypatch):
     assert RunState(tmp_path).load()["total_tokens"] == 150
 
 
+def test_record_status_default_and_cut(tmp_path, monkeypatch):
+    price(monkeypatch, cost=0.01)
+    st = make_state(tmp_path)
+    b = Budget(100000, 10.0, st)
+    b.record("m", resp(100, 50), "plan")
+    b.record("m", resp(100, 50), "plan", "cut")
+    assert [r["status"] for r in rows(st)] == ["ok", "cut"]
+    assert st.meta["total_tokens"] == 300
+
+
 def test_record_none_usage_fields(tmp_path, monkeypatch):
     price(monkeypatch, cost=0.01)
     st = make_state(tmp_path)

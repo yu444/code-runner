@@ -299,6 +299,8 @@ class Session:
                 self.messages.append(msg)
                 self.save()
                 print()
+                if result.cut:
+                    print(f"note: the reply was cut off at {chat_llm.MAX_REPLY_TOKENS} tokens; type continue for the rest")
                 if not result.tool_calls:
                     self._print_summary(tests, tokens0, cost0)
                     return

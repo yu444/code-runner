@@ -288,28 +288,50 @@ def test_tc118_command_timeout_kills_process_tree(tmp_path):
     command = f'"{sys.executable}" sleeper.py'
     fake = FakeLLM([{"tool_calls": [_command_call(command)]}, "done"]).start()
     pid = None
+    proc = None
     try:
         repo = make_repo(tmp_path / "crepo", chat=True, llm_base_url=fake.url)
         _write(repo / "sleeper.py", sleeper)
         _config(repo, "command_timeout_s = 2\n")
         env = _env(tmp_path)
+        _write(tmp_path / "stdin.txt", "req\ny\n/exit\n")
+        out_path, err_path = tmp_path / "stdout.txt", tmp_path / "stderr.txt"
+        with (
+            open(tmp_path / "stdin.txt", "rb") as stdin,
+            open(out_path, "wb") as out,
+            open(err_path, "wb") as err,
+        ):
+            launched = time.monotonic()
+            proc = subprocess.Popen(
+                [_console_script(), "chat"], cwd=repo, env=env, stdin=stdin, stdout=out, stderr=err,
+            )
+
+        # The 20 s limit starts when the command is running (it wrote child.pid), not at program start-up.
+        deadline = launched + 60  # the whole program still gets at most 60 s
+        while pid is None and proc.poll() is None and time.monotonic() < deadline:
+            try:
+                pid = int((repo / "child.pid").read_text("utf-8").strip())
+            except (OSError, ValueError):
+                time.sleep(0.1)
         started = time.monotonic()
-        result = _run(repo, env, stdin="req\ny\n/exit\n", timeout=60)
+        if pid is None:
+            # The program may have ended between two reads.
+            try:
+                pid = int((repo / "child.pid").read_text("utf-8").strip())
+            except (OSError, ValueError):
+                pass
+        output = (out_path.read_text("utf-8", "replace"), err_path.read_text("utf-8", "replace"))
+        assert pid is not None, f"child.pid was not written {proc.poll()} {output}"
+
+        returncode = proc.wait(timeout=max(0, min(20, launched + 60 - started)))
         elapsed = time.monotonic() - started
-        assert result.returncode == 0, f"{result.returncode} {result.stdout!r} {result.stderr!r}"
-        assert elapsed < 20, f"code-runner took {elapsed:.1f} s"
+        output = (out_path.read_text("utf-8", "replace"), err_path.read_text("utf-8", "replace"))
+        assert returncode == 0, f"{returncode} {output}"
+        assert elapsed < 20, f"code-runner took {elapsed:.1f} s after the command started"
         assert len(fake.requests) == 2, len(fake.requests)
         timeout_result = _tool_results(fake.requests[1])[-1][2]
         assert timeout_result.startswith("timed out after 2 s"), timeout_result
 
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            try:
-                pid = int((repo / "child.pid").read_text("utf-8").strip())
-                break
-            except (OSError, ValueError):
-                time.sleep(0.1)
-        assert pid is not None, "child.pid was not written"
         deadline = time.monotonic() + 10
         alive = True
         while time.monotonic() < deadline:
@@ -323,6 +345,11 @@ def test_tc118_command_timeout_kills_process_tree(tmp_path):
         assert not alive, f"child process {pid} is still alive"
     finally:
         fake.stop()
+        if proc is not None and proc.poll() is None:
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, check=False)
+            proc.kill()
+            proc.wait()
         if pid is not None and os.name == "nt":
             try:
                 if _pid_alive(pid):

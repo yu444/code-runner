@@ -118,6 +118,14 @@ def test_readme_bare_words():
         assert part in text, part
 
 
+def test_readme_test_commands():
+    lines = _readme().splitlines()
+    unit = next(ln for ln in lines if ln.startswith("| `unit_test_cmd`"))
+    full = next(ln for ln in lines if ln.startswith("| `full_suite_cmd`"))
+    assert "Replaces the targeted test command" in unit and "appended" in unit
+    assert "baseline" in full and "regression" in full
+
+
 def test_readme_version():
     text = _readme()
     assert "code-runner --version" in text and "`--version`" in text

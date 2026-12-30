@@ -4,6 +4,8 @@ import argparse
 import contextlib
 import csv
 import os
+import subprocess
+import sys
 import traceback
 from datetime import UTC, datetime
 from pathlib import Path
@@ -394,7 +396,11 @@ def init_run(args: argparse.Namespace, repo: Path, state: RunState) -> None:
         print("baseline: skipped")
         return
     runner = runners.detect(repo, config.load_config(repo))
-    code, out = runners.run(runner.full_cmd(), repo)
+    cmd = runner.full_cmd()
+    enc = sys.stdout.encoding or "utf-8"  # a path the console cannot show must not end the run
+    shown = subprocess.list2cmdline(cmd).encode(enc, "replace").decode(enc)
+    print(f"baseline: running the full suite: {shown}", flush=True)
+    code, out = runners.run(cmd, repo)
     failing = [] if code == 0 else runners.failing_tests(out)
     if code not in (0, 5) and not failing:  # runner error (e.g. pytest not installed), not "0 failing"
         raise Halt("FAILED_TEST_RUNNER", f"baseline run exit {code} with no failing tests: {out.strip()[-200:]}")

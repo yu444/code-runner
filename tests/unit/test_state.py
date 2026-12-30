@@ -88,6 +88,12 @@ def test_log_call_timestamp_is_utc_iso(tmp_path):
     assert datetime.fromisoformat(ts).utcoffset() == timedelta(0)
 
 
+def test_log_call_cut_status(tmp_path):
+    st = RunState(tmp_path)
+    st.log_call("plan", "m", 1, 1, None, "cut")
+    assert _rows(st)[1][-1] == "cut"
+
+
 def test_log_call_bad_status(tmp_path):
     st = RunState(tmp_path)
     with pytest.raises(ValueError):

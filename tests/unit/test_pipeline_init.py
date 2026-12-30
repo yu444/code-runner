@@ -1,3 +1,4 @@
+import builtins
 import csv
 import io
 import json
@@ -161,6 +162,84 @@ def test_baseline_uses_full_suite_cmd(repo):
     commit(repo)
     go(repo)
     assert meta(repo)["baseline_failures"] == ["tests/a.py::t"]
+
+
+BASELINE = "baseline: running the full suite: "
+
+
+def record_run(monkeypatch):
+    cmds = []
+
+    def run(cmd, cwd):
+        cmds.append(cmd)
+        return 0, ""
+
+    monkeypatch.setattr(runners, "run", run)
+    return cmds
+
+
+def set_config(repo, text):
+    write(repo / ".agent" / "config.toml", text)
+    commit(repo)
+
+
+def test_tc182_baseline_line_names_built_in_command(repo, monkeypatch, capsys):
+    """TC-182 the baseline line names the built-in command; unit_test_cmd does not change it."""
+    set_config(repo, "unit_test_cmd = 'python -m pytest -x'\n")
+    cmds = record_run(monkeypatch)
+    assert go(repo) == 0
+    lines = [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith(BASELINE)]
+    assert len(lines) == 1
+    assert lines[0].endswith("-m pytest --ignore=tests/uat -q --tb=short")
+    assert " -x" not in lines[0]
+    assert cmds == [runners.Runner("python").full_cmd()]
+
+
+def test_tc182_baseline_line_names_full_suite_cmd(repo, monkeypatch, capsys):
+    """TC-182 the baseline line names full_suite_cmd when it is set."""
+    set_config(repo, "unit_test_cmd = 'python -m pytest -x'\nfull_suite_cmd = 'python -m pytest -q tests/unit'\n")
+    cmds = record_run(monkeypatch)
+    assert go(repo) == 0
+    assert BASELINE + "python -m pytest -q tests/unit" in capsys.readouterr().out.splitlines()
+    assert cmds == [["python", "-m", "pytest", "-q", "tests/unit"]]
+
+
+def test_baseline_line_flushed_before_the_run(repo, monkeypatch, capsys):
+    seen, flushes = [], []
+    real_print = builtins.print
+
+    def spy(*args, **kwargs):
+        if args and str(args[0]).startswith(BASELINE):
+            flushes.append(kwargs.get("flush"))
+        real_print(*args, **kwargs)
+
+    def run(cmd, cwd):
+        seen.append(capsys.readouterr().out)
+        return 0, ""
+
+    monkeypatch.setattr(builtins, "print", spy)
+    monkeypatch.setattr(runners, "run", run)
+    assert go(repo) == 0
+    assert len(seen) == 1 and BASELINE in seen[0]
+    assert flushes == [True]
+
+
+def test_baseline_line_not_printed_when_skipped(repo, capsys):
+    assert go(repo, "--no-baseline", "--prompt", "x") == 0
+    out = capsys.readouterr().out
+    assert "baseline: skipped" in out and "running the full suite" not in out
+
+
+def test_baseline_line_unencodable_path(repo, monkeypatch):
+    set_config(repo, "full_suite_cmd = 'python café/run.py'\n")
+    cmds = record_run(monkeypatch)
+    raw = io.BytesIO()
+    out = io.TextIOWrapper(raw, encoding="ascii")
+    monkeypatch.setattr(sys, "stdout", out)
+    assert go(repo) == 0
+    out.flush()
+    assert b"caf?/run.py" in raw.getvalue()
+    assert cmds == [["python", "café/run.py"]]
 
 
 def test_baseline_exit5_no_halt(repo, monkeypatch, capsys):
