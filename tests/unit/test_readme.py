@@ -8,6 +8,7 @@ import pytest
 from code_runner import cli
 
 README = Path(__file__).resolve().parents[2] / "README.md"
+REFERENCE = README.parent / "docs" / "reference.md"
 KNOWN_FLAGS = {
     "--spec", "--prompt", "--scope", "--no-baseline", "--skip-uat", "--max-cost", "--max-tokens",
 }
@@ -15,6 +16,10 @@ KNOWN_FLAGS = {
 
 def _readme() -> str:
     return README.read_text(encoding="utf-8")
+
+
+def _reference() -> str:
+    return REFERENCE.read_text(encoding="utf-8")
 
 
 def missing_flags(readme_text: str, flags) -> list[str]:
@@ -45,12 +50,12 @@ def test_readme_names_every_run_flag(capsys):
     flags = _parser_flags(capsys)
     assert flags
     assert KNOWN_FLAGS <= flags
-    assert missing_flags(_readme(), flags) == []
+    assert missing_flags(_reference(), flags) == []
 
 
 def test_readme_names_commands():
     """TC-85 README names both commands and --help."""
-    text = _readme()
+    text = _reference()
     for needle in ("code-runner run", "code-runner abort", "--help"):
         assert needle in text
 
@@ -58,14 +63,14 @@ def test_readme_names_commands():
 def test_readme_check_detects_missing_flag(capsys):
     """TC-85 the flag check fails when a flag is missing from README."""
     flags = _parser_flags(capsys)
-    text = _readme().replace("--max-tokens", "")
+    text = _reference().replace("--max-tokens", "")
     assert missing_flags(text, flags) == ["--max-tokens"]
 
 
 def test_readme_check_detects_every_missing_flag(capsys):
     """TC-85 the flag check reports each missing flag, sorted, not only the first."""
     flags = _parser_flags(capsys)
-    text = _readme().replace("--skip-uat", "").replace("--max-cost", "")
+    text = _reference().replace("--skip-uat", "").replace("--max-cost", "")
     assert missing_flags(text, flags) == ["--max-cost", "--skip-uat"]
 
 
@@ -77,7 +82,7 @@ def test_parser_flags_exclude_help(capsys):
 
 
 def _chat_section() -> str:
-    text = _readme()
+    text = _reference()
     start = text.index("## Interactive mode (code-runner chat)")
     end = text.find("\n## ", start + 3)
     return text[start:] if end == -1 else text[start:end]
@@ -85,7 +90,7 @@ def _chat_section() -> str:
 
 def test_tc145_readme_chat_section():
     """TC-145 README describes chat mode."""
-    text = _readme()
+    text = _reference()
     for part in ("code-runner chat", "--continue", "--resume", "CHAT_MODEL", "AGENT.md", "/init"):
         assert part in text, part
 
@@ -94,32 +99,32 @@ def test_tc145_every_slash_command():
     """TC-145 every slash command from the code is in README."""
     from code_runner import chat_cmds
 
-    text = _readme()
+    text = _reference()
     assert [name for name in chat_cmds.HELP if f"`{name}`" not in text] == []
 
 
 def test_tc145_modes_and_config_keys():
     """TC-145 permission modes, config keys and NO_COLOR are documented."""
-    text = _readme()
+    text = _reference()
     for part in ("ask", "accept-edits", "plan", "permission_mode", "allow_commands", "deny_commands",
                  "command_timeout_s", "NO_COLOR"):
         assert part in text, part
 
 
 def test_readme_easy_start():
-    text = _readme()
+    text = _reference()
     for part in ("~/.code-runner/.env", "code-runner.cmd", "failed:"):
         assert part in text, part
 
 
 def test_readme_bare_words():
-    text = _readme()
+    text = _reference()
     for part in ("`help`", "`?`", "`exit`", "`quit`"):
         assert part in text, part
 
 
 def test_readme_test_commands():
-    lines = _readme().splitlines()
+    lines = _reference().splitlines()
     unit = next(ln for ln in lines if ln.startswith("| `unit_test_cmd`"))
     full = next(ln for ln in lines if ln.startswith("| `full_suite_cmd`"))
     assert "Replaces the targeted test command" in unit and "appended" in unit
@@ -127,7 +132,7 @@ def test_readme_test_commands():
 
 
 def test_readme_version():
-    text = _readme()
+    text = _reference()
     assert "code-runner --version" in text and "`--version`" in text
 
 
@@ -139,3 +144,12 @@ def test_readme_has_no_open_defects():
 def test_tc145_not_a_sandbox_in_chat_section():
     """TC-145 the chat section says it is not a sandbox."""
     assert "not a sandbox" in _chat_section().lower()
+
+
+def test_readme_first_screen():
+    """TC-85 the README shows a session and states price, limits, tested system and the reference."""
+    text = _readme()
+    for part in ("docs/session.gif", "docs/reference.md", "MIT", "model provider", "5.00 USD", "0.50 USD",
+                 "Tested on:", "Allow?", "/commit"):
+        assert part in text, part
+    assert (README.parent / "docs" / "session.gif").is_file()
