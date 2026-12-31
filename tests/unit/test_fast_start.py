@@ -186,8 +186,10 @@ def test_chat_errors_do_not_load(tmp_path, setup, message):
     (_bad_config, RUN, "invalid .agent/config.toml"),
     (_nothing, ["run", "--prompt", "x"], "missing in .agent/config.toml: server_start_cmd, health_url, port"),
     (_no_runner, RUN, "no test runner detected"),
+    (_nothing, ["run", "--prompt", "fix requirements.txt", "--skip-uat"],
+     "the task names only requirements.txt, which code-runner never edits"),
 ], ids=["spec", "no_git", "env_missing", "env_not_ignored", "dirty", "no_planner", "no_coder", "bad_config",
-        "uat_keys", "no_runner"])
+        "uat_keys", "no_runner", "protected_only"])
 def test_run_errors_do_not_load(tmp_path, setup, argv, message):
     repo = tmp_path / "repo"
     if setup is None:

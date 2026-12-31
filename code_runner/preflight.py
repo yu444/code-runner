@@ -3,11 +3,13 @@
 import argparse
 import getpass
 import os
+import re
 import sys
 from pathlib import Path
 
 from code_runner import config, gitops, runners
 from code_runner.halt import PreconditionError
+from code_runner.patcher import is_protected
 
 SERVICES: dict[str, tuple[str, str]] = {  # choice: (default model, address)
     "1": ("glm-4.6", "https://api.z.ai/api/paas/v4"),
@@ -124,15 +126,39 @@ def check_chat(args: argparse.Namespace, cwd: Path) -> tuple[Path, str]:
     return root, model
 
 
+def _protected_only(text: str, repo: Path) -> list[str]:
+    """The protected files the task names, in order; empty when it names none, or also names another existing file."""
+    root = os.path.abspath(repo)
+    found: dict[str, None] = {}
+    for word in text.split():
+        # the whole word (a path may hold brackets), then its parts without quotes, brackets, commas and "::test_x"
+        for name in (word, *re.findall(r"[\w./\\~@+$#%-]+", word)):
+            name = name.replace("\\", "/").rstrip(".:")
+            if name.startswith("//"):  # a URL or a network path: never look it up
+                continue
+            path = os.path.abspath(os.path.join(root, name))
+            if not os.path.isfile(path):
+                continue
+            try:
+                rel = Path(path).relative_to(root).as_posix()
+            except ValueError:  # an existing file outside the repository is not protected
+                return []
+            if not is_protected(rel):
+                return []
+            found[rel] = None
+    return list(found)
+
+
 def check(args: argparse.Namespace, repo: Path) -> None:
     """Raise PreconditionError for the first failed precondition. Writes no file.
     Side effect allowed: config.load_env puts .env values into os.environ."""
+    text = args.prompt or ""
     if args.spec:
         spec = Path(args.spec)
         if not spec.exists():
             raise PreconditionError(f"spec file not found: {args.spec}")
         try:
-            spec.read_bytes()
+            text = spec.read_bytes().decode("utf-8-sig", errors="replace")
         except OSError:
             raise PreconditionError(f"cannot read spec file: {args.spec}") from None
     if not gitops.is_git_repo(repo):
@@ -154,6 +180,10 @@ def check(args: argparse.Namespace, repo: Path) -> None:
     if not args.skip_uat:
         cfg.require_uat()
     runners.detect(repo, cfg)
+    names = _protected_only(text, repo)
+    if names:
+        raise PreconditionError(f"the task names only {', '.join(names)}, which code-runner never edits; "
+                                "if other code must change so that it passes, name that file in the task too")
     import litellm
 
     litellm.suppress_debug_info = True  # else litellm prints "Provider List: ..." for an unknown provider

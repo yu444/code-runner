@@ -6,9 +6,17 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tests.support.fake_llm import FakeLLM
 from tests.support.repo_factory import make_repo
 
 ENV_KEYS = ("PLANNER_MODEL", "CODER_MODEL", "OPENAI_API_KEY", "OPENAI_API_BASE")
+PROTECTED_MSG = (
+    "the task names only tests/uat/test_a.py, which code-runner never edits; "
+    "if other code must change so that it passes, name that file in the task too"
+)
+VALID = ('{"TARGET_FILES":[{"path":"src/calc.py","new":false}],"CONTEXT_FILES":[],'
+         '"TEST_FILES":["tests/unit/test_calc.py"],"TEST_CLASSES":[],"STEP_PLAN":["fix add"]}')
+NOPE = VALID.replace("src/calc.py", "src/nope.py")
 CLEAR_PREFIXES = ("ANTHROPIC_", "OPENAI_", "AZURE_", "GEMINI_", "GOOGLE_", "LITELLM_")
 FULL_CFG = {
     "server_start_cmd": 'server_start_cmd = "x"',
@@ -234,6 +242,59 @@ def test_tc13_precondition_errors(tmp_path):
     assert "error: missing in .agent/config.toml" not in result.stderr, result.stderr
     branch = _git(repo, "branch", "--show-current").strip()
     assert branch.startswith("agent/"), branch
+
+
+def test_tc186_protected_only_task_refused_before_model_call(tmp_path):
+    """TC-186 a task naming only a protected file exits 2 with one error line and no model request."""
+    with FakeLLM([]) as fake:
+        repo = make_repo(tmp_path / "repo", llm_base_url=fake.url)
+        _write(repo / "tests" / "uat" / "test_a.py", "def test_a():\n    assert True\n")
+        _commit(repo, "tests/uat/test_a.py")
+        env = _env(tmp_path)
+        before = _state(repo)
+        expected = "error: " + PROTECTED_MSG
+
+        def check(args: list[str], label: str) -> None:
+            result = _run(repo, args, env)
+            assert result.returncode == 2, f"{label}: {result.returncode} {result.stderr!r}"
+            assert _one_error_line(result) == expected, f"{label}: {result.stderr!r}"
+            assert result.stderr.strip() == expected, f"{label}: extra stderr: {result.stderr!r}"
+            assert result.stdout == "", f"{label}: stdout not empty: {result.stdout!r}"
+            assert _state(repo) == before, f"{label}: state changed"
+            assert fake.requests == [], f"{label}: model request was sent: {fake.requests}"
+
+        for prompt in (
+            "make tests/uat/test_a.py pass",
+            "make tests\\uat\\test_a.py pass",
+            'make "tests/uat/test_a.py" pass',
+            "make tests/uat/test_a.py::test_x pass",
+        ):
+            check(["run", "--prompt", prompt, "--skip-uat"], prompt)
+
+        spec = tmp_path / "spec.md"
+        _write(spec, "make tests/uat/test_a.py pass\n")
+        check(["run", "--spec", str(spec), "--skip-uat"], "spec")
+
+
+def test_tc187_protected_with_editable_or_no_file_goes_on_to_planning(tmp_path):
+    """TC-187 a task naming a protected file and an editable file, or no file, still goes on to planning."""
+    for index, prompt in enumerate((
+        "make tests/uat/test_a.py and src/calc.py pass",
+        "fix add",
+    )):
+        with FakeLLM([NOPE]) as fake:
+            repo = make_repo(tmp_path / f"repo_{index}", llm_base_url=fake.url)
+            _write(repo / "tests" / "uat" / "test_a.py", "def test_a():\n    assert True\n")
+            _commit(repo, "tests/uat/test_a.py")
+            env = _env(tmp_path)
+            result = _run(repo, ["run", "--prompt", prompt, "--skip-uat", "--no-baseline"], env)
+            assert result.returncode == 1, f"{prompt}: {result.returncode} {result.stdout!r} {result.stderr!r}"
+            assert len(fake.requests) == 1, f"{prompt}: expected 1 planner request, got {len(fake.requests)}"
+            branch = _git(repo, "branch", "--show-current").strip()
+            assert branch.startswith("agent/task-"), f"{prompt}: branch {branch!r}"
+            assert "HALT FAILED_PLAN" in result.stdout, f"{prompt}: {result.stdout!r}"
+            assert "src/nope.py" in result.stdout, f"{prompt}: {result.stdout!r}"
+            assert "the task names only" not in result.stderr, f"{prompt}: {result.stderr!r}"
 
 
 def test_tc18_run_in_progress(tmp_path):

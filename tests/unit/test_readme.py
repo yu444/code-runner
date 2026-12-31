@@ -153,3 +153,12 @@ def test_readme_first_screen():
                  "Tested on:", "Allow?", "/commit"):
         assert part in text, part
     assert (README.parent / "docs" / "session.gif").is_file()
+
+
+def test_install_address_is_the_public_repository():
+    """DEF-13: the private repository (code_runner) cannot be installed from."""
+    for name in ("README.md", "docs/quickstart.md"):
+        text = (Path(__file__).resolve().parents[2] / name).read_text(encoding="utf-8")
+        addresses = re.findall(r"git\+https://github\.com/[\w.-]+/[\w.-]+", text)
+        assert addresses, name
+        assert set(addresses) == {"git+https://github.com/yu444/code-runner"}, name

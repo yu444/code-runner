@@ -7,10 +7,11 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 
 import pytest
 
-from code_runner import gitops, pipeline, preflight, runners
+from code_runner import gitops, halt, pipeline, preflight, runners
 from code_runner.cli import parse_args
 from code_runner.gitops import GitError
 from code_runner.halt import Halt
@@ -247,6 +248,165 @@ def test_baseline_exit5_no_halt(repo, monkeypatch, capsys):
     assert go(repo) == 0
     assert meta(repo)["baseline_failures"] == []
     assert "HALT" not in capsys.readouterr().out
+
+
+PROGRESS = "baseline: still running, "
+HINT = ("baseline: for a smaller test command set full_suite_cmd in .agent/config.toml "
+        "(also used for the check after the change)")
+ONE_FAILURE = (1, "FAILED tests/a.py::t - boom")
+
+
+def slow_baseline(monkeypatch, result):
+    """The baseline returns (or raises) `result` only after three progress lines; gives the printed (text, flush)."""
+    printed, third = [], threading.Event()
+    real_print = builtins.print
+
+    def spy(*args, **kwargs):
+        real_print(*args, **kwargs)
+        if args:
+            printed.append((str(args[0]), kwargs.get("flush")))
+            if sum(text.startswith(PROGRESS) for text, _ in printed) >= 3:
+                third.set()
+
+    def run(cmd, cwd):
+        assert third.wait(30), "no three progress lines"
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+    monkeypatch.setattr(pipeline, "PROGRESS_INTERVAL_S", 0.01)
+    monkeypatch.setattr(builtins, "print", spy)
+    monkeypatch.setattr(runners, "run", run)
+    return printed
+
+
+def no_progress_thread():
+    assert not [t.name for t in threading.enumerate() if "_baseline_progress" in t.name]
+
+
+def assert_progress_numbers(texts):
+    lines = [t for t in texts if t.startswith(PROGRESS)]
+    assert len(lines) >= 3
+    assert lines == [f"baseline: still running, {n} min" for n in range(1, len(lines) + 1)]
+
+
+def assert_no_progress_after(texts, start):
+    at = [i for i, t in enumerate(texts) if t.startswith(start)]
+    assert len(at) == 1
+    assert not [t for t in texts[at[0]:] if "still running" in t]
+
+
+def test_tc188_progress_and_hint(repo, monkeypatch):
+    """TC-188 a slow baseline prints numbered progress lines and, after the first one, one hint."""
+    printed = slow_baseline(monkeypatch, ONE_FAILURE)
+    assert go(repo) == 0
+    texts = [t for t, _ in printed]
+    assert_progress_numbers(texts)
+    assert texts.count(HINT) == 1
+    assert texts.index(HINT) == texts.index("baseline: still running, 1 min") + 1
+    ours = [i for i, t in enumerate(texts) if t.startswith(PROGRESS) or t == HINT]
+    assert all(printed[i][1] is True for i in ours)
+    start = next(i for i, t in enumerate(texts) if t.startswith(BASELINE))
+    assert start < ours[0] and ours[-1] < texts.index("baseline: 1 failing")
+    assert meta(repo)["baseline_failures"] == ["tests/a.py::t"]
+    no_progress_thread()
+
+
+def test_tc188_no_hint_with_full_suite_cmd(repo, monkeypatch):
+    """TC-188 with full_suite_cmd set there are progress lines but no hint."""
+    set_config(repo, "full_suite_cmd = 'python -m pytest -q tests/unit'\n")
+    printed = slow_baseline(monkeypatch, ONE_FAILURE)
+    assert go(repo) == 0
+    texts = [t for t, _ in printed]
+    assert_progress_numbers(texts)
+    assert not [t for t in texts if "for a smaller test command" in t]
+    assert meta(repo)["baseline_failures"] == ["tests/a.py::t"]
+
+
+@pytest.mark.parametrize("text", ["unit_test_cmd = 'python -m pytest -x'\n", "full_suite_cmd = ''\n"])
+def test_progress_hint_other_config(repo, monkeypatch, text):
+    set_config(repo, text)
+    printed = slow_baseline(monkeypatch, (0, ""))
+    assert go(repo) == 0
+    assert [t for t, _ in printed].count(HINT) == 1
+
+
+def test_tc189_fast_baseline_prints_no_progress(repo, monkeypatch, capsys):
+    """TC-189 a baseline that ends within the first interval prints no progress line and no hint."""
+    cmds = record_run(monkeypatch)
+    assert pipeline.PROGRESS_INTERVAL_S == 60
+    assert go(repo) == 0
+    out = capsys.readouterr().out
+    assert "still running" not in out and "for a smaller test command" not in out
+    assert "baseline: 0 failing" in out.splitlines()
+    assert cmds == [runners.Runner("python").full_cmd()]
+    no_progress_thread()
+
+
+@pytest.mark.parametrize("result", [(1, "No module named pytest"), (2, ""),
+                                    Halt("FAILED_TEST_RUNNER", "cannot start x")])
+def test_progress_stops_on_halt(repo, monkeypatch, result):
+    monkeypatch.setattr(halt, "ignore_interrupts", lambda: None)
+    printed = slow_baseline(monkeypatch, result)
+    assert go(repo) == 1
+    assert_no_progress_after([t for t, _ in printed], "HALT FAILED_TEST_RUNNER")
+    no_progress_thread()
+
+
+def test_progress_exit5(repo, monkeypatch):
+    printed = slow_baseline(monkeypatch, (5, ""))
+    assert go(repo) == 0
+    assert meta(repo)["baseline_failures"] == []
+    assert not [t for t, _ in printed if "HALT" in t]
+
+
+def test_progress_stops_on_interrupt(repo, monkeypatch):
+    monkeypatch.setattr(halt, "ignore_interrupts", lambda: None)
+    printed = slow_baseline(monkeypatch, KeyboardInterrupt())
+    assert go(repo) == 1
+    assert_no_progress_after([t for t, _ in printed], "HALT INTERRUPTED: stopped by Ctrl-C")
+    no_progress_thread()
+
+
+def test_baseline_runs_in_main_thread(repo, monkeypatch):
+    threads = []
+
+    def run(cmd, cwd):
+        threads.append(threading.current_thread())
+        return 0, ""
+
+    monkeypatch.setattr(runners, "run", run)
+    assert go(repo) == 0
+    assert threads == [threading.main_thread()]
+
+
+def test_progress_thread_is_daemon_and_ends_before_the_result(repo, monkeypatch):
+    """A second Ctrl-C must not leave a thread that keeps the process alive."""
+    during = []
+
+    def run(cmd, cwd):
+        during.extend(t for t in threading.enumerate() if "_baseline_progress" in t.name)
+        return 0, ""
+
+    monkeypatch.setattr(runners, "run", run)
+    assert go(repo) == 0
+    assert [t.daemon for t in during] == [True]
+    assert not during[0].is_alive()
+
+
+def test_progress_prints_nothing_when_already_stopped(monkeypatch, capsys):
+    monkeypatch.setattr(pipeline, "PROGRESS_INTERVAL_S", 0)
+    stop = threading.Event()
+    stop.set()
+    pipeline._baseline_progress(stop, True)
+    assert capsys.readouterr().out == ""
+
+
+def test_no_baseline_starts_no_progress(repo, monkeypatch):
+    calls = []
+    monkeypatch.setattr(pipeline, "_baseline_progress", lambda *a: calls.append(a))
+    assert go(repo, "--no-baseline", "--prompt", "x") == 0
+    assert calls == []
 
 
 def test_run_in_progress(repo, capsys):

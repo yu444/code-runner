@@ -6,6 +6,7 @@ import csv
 import os
 import subprocess
 import sys
+import threading
 import traceback
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,6 +22,9 @@ CODER_MAX_TOKENS = 4000
 PITFALL_LINES = 30
 PITFALL_MAX_TOKENS = 100
 SUBJECT_MAX = 72
+PROGRESS_INTERVAL_S = 60
+BASELINE_HINT = ("baseline: for a smaller test command set full_suite_cmd in .agent/config.toml "
+                 "(also used for the check after the change)")
 
 
 def _branch_name() -> str:
@@ -371,6 +375,16 @@ def plan_phase(args: argparse.Namespace, repo: Path, state: RunState, budget: Bu
     return plan_obj
 
 
+def _baseline_progress(stop: threading.Event, hint: bool) -> None:
+    """Print a line every PROGRESS_INTERVAL_S until `stop` is set; with the first one also the hint, if wanted."""
+    minutes = 0
+    while not stop.wait(PROGRESS_INTERVAL_S):
+        minutes += 1
+        print(f"baseline: still running, {minutes} min", flush=True)
+        if hint and minutes == 1:
+            print(BASELINE_HINT, flush=True)
+
+
 def init_run(args: argparse.Namespace, repo: Path, state: RunState) -> None:
     branch = gitops.current_branch(repo)
     if branch.startswith("agent/"):
@@ -400,7 +414,14 @@ def init_run(args: argparse.Namespace, repo: Path, state: RunState) -> None:
     enc = sys.stdout.encoding or "utf-8"  # a path the console cannot show must not end the run
     shown = subprocess.list2cmdline(cmd).encode(enc, "replace").decode(enc)
     print(f"baseline: running the full suite: {shown}", flush=True)
-    code, out = runners.run(cmd, repo)
+    stop = threading.Event()
+    progress = threading.Thread(target=_baseline_progress, args=(stop, not runner.full_suite_cmd), daemon=True)
+    progress.start()
+    try:
+        code, out = runners.run(cmd, repo)  # in the main thread, so that Ctrl-C reaches it
+    finally:
+        stop.set()
+        progress.join()
     failing = [] if code == 0 else runners.failing_tests(out)
     if code not in (0, 5) and not failing:  # runner error (e.g. pytest not installed), not "0 failing"
         raise Halt("FAILED_TEST_RUNNER", f"baseline run exit {code} with no failing tests: {out.strip()[-200:]}")
