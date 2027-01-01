@@ -11,6 +11,8 @@ from code_runner.halt import PreconditionError
 KEY = "sk-secret-123"
 INTRO = ("no settings yet; set up now (saved in {})\n1) GLM (z.ai)\n2) DeepSeek\n3) OpenAI\n"
          "4) other OpenAI-compatible service\n")
+MINTTY = ("no settings yet; this window would show the key as you type it, "
+          "so start the setup with: winpty code-runner\n")
 
 
 class Tty(io.StringIO):
@@ -23,6 +25,7 @@ def asked(monkeypatch, tmp_path):
     """feed(*answers) queues the answers and returns the list of (function, prompt) calls."""
     for k in ("HOME", "USERPROFILE"):
         monkeypatch.setenv(k, str(tmp_path / "home"))
+    monkeypatch.delenv("TERM_PROGRAM", raising=False)
     prompts = []
 
     def feed(*answers, tty=False):
@@ -176,3 +179,45 @@ def test_ctrl_c_during_write_does_not_claim_nothing_saved(asked, capsys, monkeyp
     with pytest.raises(KeyboardInterrupt):
         preflight.first_run(config.user_env_path())
     assert "nothing was saved" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("program,tty", [("mintty", True), ("vscode", False), ("", False), (None, False)])
+def test_tc191_questions_asked(asked, capsys, monkeypatch, program, tty):
+    """TC-191 a terminal under mintty, or no terminal elsewhere, gets the questions."""
+    prompts = asked("3", "", KEY, tty=tty)
+    if program is not None:
+        monkeypatch.setenv("TERM_PROGRAM", program)
+    path = config.user_env_path()
+    assert preflight.first_run(path) is True
+    kind = "getpass" if tty else "input"
+    assert prompts == [("input", "choose 1-4 (Enter to stop): "), ("input", "model [gpt-4o-mini]: "), (kind, "API key: ")]
+    assert path.read_bytes() == f"CODER_MODEL=openai/gpt-4o-mini\nOPENAI_API_KEY={KEY}\n".encode()
+    assert capsys.readouterr() == (INTRO.format(path) + f"saved {path}\n", "")
+
+
+def test_mintty_without_terminal_asks_nothing(asked, capsys, monkeypatch):
+    prompts = asked("3", "", KEY)
+    monkeypatch.setenv("TERM_PROGRAM", "mintty")
+    assert preflight.first_run(config.user_env_path()) is False
+    assert prompts == []
+    assert capsys.readouterr() == (MINTTY, "")
+    assert not config.user_env_path().parent.exists()
+
+
+@pytest.mark.parametrize("program", ["Mintty", "mintty-x", " mintty"])
+def test_only_the_exact_name_is_refused(asked, capsys, monkeypatch, program):
+    prompts = asked("3", "", KEY)
+    monkeypatch.setenv("TERM_PROGRAM", program)
+    assert preflight.first_run(config.user_env_path()) is True
+    assert len(prompts) == 3
+    assert "winpty" not in capsys.readouterr().out
+
+
+def test_mintty_line_is_flushed(asked, monkeypatch):
+    asked()
+    monkeypatch.setenv("TERM_PROGRAM", "mintty")
+    raw = io.BytesIO()
+    out = io.TextIOWrapper(raw, encoding="utf-8", newline="\n")
+    monkeypatch.setattr("sys.stdout", out)
+    assert preflight.first_run(config.user_env_path()) is False
+    assert raw.getvalue().decode() == MINTTY

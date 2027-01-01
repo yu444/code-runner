@@ -51,7 +51,8 @@ py -3.11 -m pip install "git+https://github.com/yu444/code-runner"
 
 With `pipx`: `pipx install "git+https://github.com/yu444/code-runner"`. Then type `code-runner` in any Git
 repository. The first start asks for your model service and API key and saves them; you can also write the settings file
-yourself. [The quickstart](docs/quickstart.md) shows both (about 3 minutes).
+yourself. If a Git Bash window says that it would show the key, start with `winpty code-runner` instead.
+[The quickstart](docs/quickstart.md) shows both (about 3 minutes).
 
 To work on code-runner itself, clone it and install it in a virtual environment:
 

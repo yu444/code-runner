@@ -484,3 +484,41 @@ def test_protected_only_writes_nothing(prepo):
     assert git(prepo, "log", "--all", "--oneline") == log
     assert (prepo / ".git" / "info" / "exclude").read_bytes() == exclude
     assert not (prepo / ".agent" / "pitfalls.md").exists()
+
+
+@pytest.fixture
+def srepo(tmp_path, monkeypatch):
+    """A repository below a folder whose name has spaces, with one file under tests/uat/."""
+    r = make_repo(tmp_path / "dir with space" / "repo")
+    monkeypatch.chdir(r)
+    write(r / UAT, "def test_x():\n    pass\n")
+    commit(r)
+    return r
+
+
+def slashes(path, style):
+    text = str(path)
+    if style == "forward":
+        return text.replace("\\", "/")
+    if style == "mixed":  # the root as the system writes it, the part below it with "/"
+        return f"{path.parents[2]}/{path.parent.parent.name}/{path.parent.name}/{path.name}"
+    return text
+
+
+@pytest.mark.parametrize("style", ["native", "forward", "mixed"])
+@pytest.mark.parametrize("form", [
+    "{}", '"{}"', "'{}'", "`{}`", "({})", "[x]({})", "{}::test_x", '"{}::test_x"', "{}:12", "{},", "{}.", "{}:", "{};",
+])
+def test_protected_only_space_path(srepo, form, style):
+    path = form.format(slashes(srepo / UAT, style))
+    assert fail(prompt(f"make {path} pass"), srepo) == only_msg(UAT)
+
+
+@pytest.mark.parametrize("quote", ["", '"', "'"], ids=["plain", "double", "single"])
+@pytest.mark.parametrize("text", [
+    "fix {q}{uat}{q} and {q}{src}{q}", "fix {q}{src}{q} and {q}{uat}{q}",
+    "fix {uat_rel} and {q}{src}{q}", "fix {q}{uat}{q} and src/calc.py",
+], ids=["full_full", "source_first", "rel_full", "full_rel"])
+def test_protected_and_editable_space_path_goes_on(srepo, text, quote):
+    text = text.format(q=quote, uat=srepo / UAT, src=srepo / "src" / "calc.py", uat_rel=UAT)
+    assert preflight.check(parse_args(prompt(text)), srepo) is None

@@ -30,6 +30,7 @@ def clean_env(monkeypatch, tmp_path):
     clear(monkeypatch)
     for k in ("HOME", "USERPROFILE"):
         monkeypatch.setenv(k, str(tmp_path / "home"))
+    monkeypatch.delenv("TERM_PROGRAM", raising=False)
     monkeypatch.setattr("sys.stdin", io.StringIO(""))  # the first-run questions meet end of input
 
 
@@ -435,3 +436,39 @@ def test_run_asks_nothing(crepo, no_questions):
     with pytest.raises(PreconditionError) as e:
         preflight.check(argparse.Namespace(spec=None, prompt="x", skip_uat=True), crepo)
     assert str(e.value) == ".env file is missing"
+
+
+def test_mintty_refused_with_missing_line(crepo, monkeypatch, capsys):
+    (crepo / ".env").unlink()
+    monkeypatch.setenv("TERM_PROGRAM", "mintty")
+    monkeypatch.setattr("sys.stdin", io.StringIO(SETUP_ANSWERS))
+    before = snapshot(crepo)
+    assert refusal(crepo) == missing_line()
+    out = capsys.readouterr().out
+    assert out.endswith("winpty code-runner\n") and "choose 1-4" not in out
+    assert not config.user_env_path().parent.exists()
+    assert snapshot(crepo) == before
+
+
+def test_mintty_refused_with_a_model_and_reads_nothing(crepo, monkeypatch, capsys):
+    (crepo / ".env").unlink()
+    monkeypatch.setenv("TERM_PROGRAM", "mintty")
+    monkeypatch.setenv("CODER_MODEL", "openai/from-env")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
+    stdin = io.StringIO(SETUP_ANSWERS)
+    monkeypatch.setattr("sys.stdin", stdin)
+    with pytest.raises(PreconditionError) as e:
+        check_chat(args("openai/flag"), crepo)
+    assert str(e.value) == missing_line()
+    assert stdin.read() == SETUP_ANSWERS
+    assert capsys.readouterr().out.count("winpty code-runner") == 1
+
+
+@pytest.mark.parametrize("where", ["repo", "user"])
+def test_mintty_with_settings_starts(crepo, monkeypatch, capsys, where):
+    monkeypatch.setenv("TERM_PROGRAM", "mintty")
+    if where == "user":
+        (crepo / ".env").unlink()
+        write_user_file()
+    assert check_chat(args(), crepo) == (crepo.resolve(), "openai/fake-coder")
+    assert "winpty" not in capsys.readouterr().out

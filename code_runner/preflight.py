@@ -32,6 +32,10 @@ def _ask(prompt: str, secret: bool = False) -> str | None:
 def first_run(settings: Path) -> bool:
     """Ask for the service, the model and the key and write the user settings file (UC-08, First-run setup).
     False: stopped, nothing written. Ctrl-C at a question ends the program with exit code 1."""
+    if os.environ.get("TERM_PROGRAM") == "mintty" and not sys.stdin.isatty():  # input() would show the key
+        print("no settings yet; this window would show the key as you type it, "
+              "so start the setup with: winpty code-runner", flush=True)
+        return False
     try:
         print(f"no settings yet; set up now (saved in {settings})\n1) GLM (z.ai)\n2) DeepSeek\n3) OpenAI\n"
               "4) other OpenAI-compatible service")
@@ -130,6 +134,9 @@ def _protected_only(text: str, repo: Path) -> list[str]:
     """The protected files the task names, in order; empty when it names none, or also names another existing file."""
     root = os.path.abspath(repo)
     found: dict[str, None] = {}
+    # the root may hold spaces, which split() would break: write every full path below it as "./..." first
+    below = r"[\\/]".join(map(re.escape, re.split(r"[\\/]", root.rstrip("\\/")))) + r"[\\/]"
+    text = re.sub(r"(?<![\w.\\/-])" + below, "./", text, flags=re.IGNORECASE if os.name == "nt" else 0)
     for word in text.split():
         # the whole word (a path may hold brackets), then its parts without quotes, brackets, commas and "::test_x"
         for name in (word, *re.findall(r"[\w./\\~@+$#%-]+", word)):

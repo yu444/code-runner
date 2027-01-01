@@ -71,6 +71,7 @@ def _env(tmp_path: Path) -> dict[str, str]:
         if k not in ENV_KEYS and not k.upper().startswith(CLEAR_PREFIXES)
     }
     env.pop("PYTHONIOENCODING", None)
+    env.pop("TERM_PROGRAM", None)
     env.update({
         "FORCE_COLOR": "0",
         "NO_COLOR": "1",
@@ -845,6 +846,32 @@ def test_tc177_first_run_refusals_and_no_questions(tmp_path):
         assert "no settings yet" not in result.stdout, result.stdout
         assert not settings.exists()
         assert fake.requests == [], fake.requests
+    finally:
+        fake.stop()
+
+
+def test_tc190_mintty_without_terminal_asks_nothing(tmp_path):
+    """TC-190 a mintty window without a terminal asks nothing and points to winpty code-runner."""
+    fake = _fake_for(["hello"])
+    try:
+        repo = make_repo(tmp_path / "crepo", chat=True, llm_base_url=fake.url)
+        (repo / ".env").unlink()
+        env = {**_env(tmp_path), "TERM_PROGRAM": "mintty"}
+        key = "sk-t42-mintty-key-5d27"
+        stdin = f"4\n{fake.url}\nfake-coder\n{key}\nhi\n/exit\n"
+        result = _run(repo, ["chat"], env, stdin=stdin)
+        assert result.returncode == 2, (
+            f"{result.returncode} {result.stdout!r} {result.stderr!r}"
+        )
+        line = ("no settings yet; this window would show the key as you type it, "
+                "so start the setup with: winpty code-runner")
+        assert result.stdout.splitlines().count(line) == 1, result.stdout
+        for marker in ("set up now", "choose 1-4", "model", "API key: "):
+            assert marker not in result.stdout, (marker, result.stdout)
+        _assert_error_line(result, ".env file is missing; ")
+        assert not (tmp_path / "home" / ".code-runner").exists()
+        assert fake.requests == [], fake.requests
+        assert key not in result.stdout and key not in result.stderr
     finally:
         fake.stop()
 

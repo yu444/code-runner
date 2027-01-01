@@ -155,6 +155,10 @@ def test_readme_first_screen():
     assert (README.parent / "docs" / "session.gif").is_file()
 
 
+def test_readme_git_bash_start():
+    assert "winpty code-runner" in _readme()
+
+
 def test_install_address_is_the_public_repository():
     """DEF-13: the private repository (code_runner) cannot be installed from."""
     for name in ("README.md", "docs/quickstart.md"):
